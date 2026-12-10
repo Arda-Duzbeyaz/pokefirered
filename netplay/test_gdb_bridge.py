@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from gdb_bridge import (
-    MAILBOX_HEADER, MAILBOX_MAGIC, MAILBOX_SIZE, MAILBOX_VERSION,
+    MAILBOX_HEADER, MAILBOX_MAGIC, MAILBOX_SIZE, MAILBOX_VERSION, REMOTE_PLAYER_COUNT,
     PLAYER_STATE, GDBRemote, assign_remote_slots, checksum, encode_packet,
     encode_player, local_snapshot_changed, parse_map_symbol, player_hash, publish_remote_states,
     read_local_state, WorldConnection,
@@ -131,11 +131,12 @@ class BridgeWorldConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state_messages[0]["player"]["name"], "MISTY")
         self.assertEqual((state_messages[0]["player"]["x"], state_messages[0]["player"]["y"]), (12, 9))
 
-    async def test_three_players_each_receive_the_other_two_in_mailbox(self):
+    async def test_four_players_each_receive_the_other_three_in_mailbox(self):
         trainers = [
             ("ASH", 0, (1, 0, 4, 0, 1, 10, 11, 0, 0)),
             ("MISTY", 1, (1, 1, 3, 0, 1, 12, 9, 0, 0)),
             ("BROCK", 0, (1, 0, 2, 0, 1, 14, 15, 0, 0)),
+            ("TRACE", 1, (1, 1, 1, 0, 1, 18, 19, 0, 0)),
         ]
         clients_by_name = {}
         for name, gender, _state in trainers:
@@ -181,14 +182,14 @@ class BridgeWorldConnectionTests(unittest.IsolatedAsyncioTestCase):
             slots = publish_remote_states(
                 fake_gdb, base, client.players, client.player_id
             )
-            self.assertEqual(len(slots), 2, name)
+            self.assertEqual(len(slots), REMOTE_PLAYER_COUNT, name)
             actual = {}
-            for slot, offset in enumerate((28, 40)):
+            for slot, offset in enumerate((28, 40, 52)): 
                 record = PLAYER_STATE.unpack_from(fake_gdb.data, offset)
                 self.assertEqual(record[0], 1, name)
                 actual[record[8]] = (record[5], record[6])
             # Use each remote client's own server snapshot for the authoritative
-            # position values; the two mailbox slots must match those records.
+            # position values; the remote mailbox slots must match those records.
             expected = {
                 player_hash(pid): (player["x"], player["y"])
                 for pid, player in client.players.items() if pid != client.player_id
@@ -226,7 +227,7 @@ class GDBBridgeTests(unittest.TestCase):
     def test_mailbox_and_player_record_sizes_are_stable(self):
         self.assertEqual(MAILBOX_HEADER.size, 16)
         self.assertEqual(PLAYER_STATE.size, 12)
-        self.assertEqual(MAILBOX_SIZE, 52)
+        self.assertEqual(MAILBOX_SIZE, 64)
         self.assertEqual(MAILBOX_HEADER.unpack(struct.pack("<IHHII", MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4)),
                          (MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4))
 
@@ -235,9 +236,9 @@ class GDBBridgeTests(unittest.TestCase):
                   "mapGroup": 2, "mapNum": 3, "x": 10, "y": 11}
         encoded = PLAYER_STATE.unpack(encode_player(player))
         self.assertEqual(encoded[:8], (1, 1, 4, 2, 3, 10, 11, 0))
-        players = {"self": {}, "a": {}, "b": {}}
+        players = {"self": {}, "a": {}, "b": {}, "c": {}}
         slots = assign_remote_slots(players, "self")
-        self.assertEqual(set(slots.values()), {0, 1})
+        self.assertEqual(set(slots.values()), {0, 1, 2})
         self.assertEqual(assign_remote_slots(players, "self", slots), slots)
 
 
@@ -299,6 +300,8 @@ class GDBBridgeTests(unittest.TestCase):
                           "mapGroup": 2, "mapNum": 4, "x": 20, "y": 21},
             "remote-b": {"playerId": "remote-b", "gender": 0, "facing": 1,
                           "mapGroup": 2, "mapNum": 4, "x": 22, "y": 23},
+            "remote-c": {"playerId": "remote-c", "gender": 1, "facing": 2,
+                          "mapGroup": 2, "mapNum": 4, "x": 24, "y": 25},
         }
         slots = publish_remote_states(gdb, base, players, "local")
         self.assertEqual(set(slots.values()), {0, 1})
@@ -306,14 +309,17 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(remote_sequence, 2)
         remote0 = PLAYER_STATE.unpack_from(gdb.data, 28)
         remote1 = PLAYER_STATE.unpack_from(gdb.data, 40)
+        remote2 = PLAYER_STATE.unpack_from(gdb.data, 52)
         self.assertEqual(remote0[0], 1)
         self.assertEqual(remote1[0], 1)
+        self.assertEqual(remote2[0], 1)
 
         publish_remote_states(gdb, base, {"local": {"playerId": "local"}}, "local", slots)
         _, _, _, _, remote_sequence = MAILBOX_HEADER.unpack_from(gdb.data)
         self.assertEqual(remote_sequence, 4)
         self.assertEqual(PLAYER_STATE.unpack_from(gdb.data, 28)[0], 0)
         self.assertEqual(PLAYER_STATE.unpack_from(gdb.data, 40)[0], 0)
+        self.assertEqual(PLAYER_STATE.unpack_from(gdb.data, 52)[0], 0)
 
     def test_gdb_remote_supports_no_ack_mode_without_sending_ack(self):
         listener = socket.socket()
