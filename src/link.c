@@ -1801,6 +1801,14 @@ static u32 NetplayLinkMain1(u8 *shouldAdvanceLinkState, u16 *sendCmd, u16 (*recv
     {
         memset(recvCmds, 0, sizeof(u16) * MAX_RFU_PLAYERS * CMD_LENGTH);
         *shouldAdvanceLinkState = 0;
+        if (gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_SESSION_FAILED)
+        {
+            gLink.state = LINK_STATE_CONN_ESTABLISHED;
+            gLink.localId = 0;
+            gLink.playerCount = 2;
+            gLink.isMaster = LINK_MASTER;
+            return LINK_STAT_CONN_ESTABLISHED | LINK_STAT_ERROR_LAG_SLAVE;
+        }
         return 0;
     }
 
