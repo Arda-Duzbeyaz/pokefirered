@@ -47,6 +47,19 @@ def read_packet(conn, acknowledge=True):
 
 
 class BridgeWorldConnectionTests(unittest.IsolatedAsyncioTestCase):
+    def test_a_stale_join_failure_cannot_abort_a_new_cable_request(self):
+        client = WorldConnection("127.0.0.1", 8765, "kanto-test", "ASH", 0,
+                                 Path(self.temp_dir.name) / "ash.json")
+        client._send = Mock()
+        client.request_link(0x1144)
+        client._apply_message({"type": "link_join_failed", "requestId": 0})
+        self.assertTrue(client.link_waiting)
+        self.assertFalse(client.link_failed)
+
+        client._apply_message({"type": "link_join_failed", "requestId": 1})
+        self.assertFalse(client.link_waiting)
+        self.assertTrue(client.link_failed)
+
     def test_trade_save_signal_is_sent_only_on_transition(self):
         client = WorldConnection("127.0.0.1", 8765, "kanto-test", "ASH", 0,
                                  Path(self.temp_dir.name) / "ash.json")

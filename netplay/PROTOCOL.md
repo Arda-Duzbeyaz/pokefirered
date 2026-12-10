@@ -142,6 +142,13 @@ retains unsent commands while the bridge catches up and may skip idle
 transfers. Both queues keep producer and consumer cursors separate. The bridge
 aborts a session if a save-state rewinds its mailbox cursors.
 
+If a required partner has disconnected or a continuation waits more than
+15 seconds to assemble its original group, the server sends
+`link_join_failed` with the current `requestId` and a reason. The bridge
+signals a link failure to the ROM and keeps its presence connection. Initial
+Cable Club matchmaking continues to follow the native lobby's wait and cancel
+behavior.
+
 For timed Cable Club matchmaking, the game shows the matched player count
 before the leader confirms. The leader sends FireRed's native link-type
 command to begin player-data exchange. The receiving games stay on the

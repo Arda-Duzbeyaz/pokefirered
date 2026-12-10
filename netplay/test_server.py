@@ -276,6 +276,36 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
             event = await read_message(reader)
             self.assertEqual(event["reason"], "link_progress_timeout")
 
+    async def test_trade_continuation_aborts_without_its_original_partner(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+        await self._join_link_session(first, second, 0x1133)
+        first[1].write(b'{"type":"link_leave"}\n')
+        await first[1].drain()
+        self.assertEqual((await read_message(first[0]))["type"], "link_end")
+        self.assertEqual((await read_message(second[0]))["type"], "link_end")
+        self.assertEqual((await read_message(first[0]))["type"], "link_left")
+
+        first[1].write(b'{"type":"link_join","linkType":4420,"requestId":2}\n')
+        await first[1].drain()
+        self.assertEqual((await read_message(first[0]))["type"], "link_waiting")
+        self.server.sessions[first[2]["playerId"]].link_queued_at = time.monotonic() - 20
+        self.assertEqual(await read_message(first[0]), {
+            "type": "link_join_failed", "requestId": 2, "reason": "link_continuation_timeout",
+        })
+        self.assertFalse(self.server.link_waiting)
+
+        second[1].close()
+        await second[1].wait_closed()
+        self.assertEqual((await read_message(first[0]))["type"], "player_left")
+        first[1].write(b'{"type":"link_join","linkType":4420,"requestId":3}\n{"type":"heartbeat"}\n')
+        await first[1].drain()
+        self.assertEqual(await read_message(first[0]), {
+            "type": "link_join_failed", "requestId": 3, "reason": "link_partner_unavailable",
+        })
+        self.assertEqual((await read_message(first[0]))["type"], "pong")
+
     async def test_link_frame_waits_for_all_players_and_broadcasts_slot_order(self):
         first = await self.connect("ASH")
         second = await self.connect("MISTY")

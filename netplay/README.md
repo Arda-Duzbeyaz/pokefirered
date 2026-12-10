@@ -38,8 +38,9 @@ interior independently. If two players happen to be in the same map, their
 avatars can appear together.
 
 Trainer collision uses local tile occupancy and the latest positions from
-the server. Four-instance emulator play and separate-network play remain
-to be verified.
+the server. Two players can still overlap if they step into the same empty
+tile simultaneously. Four-instance overworld play has been tested on one host.
+Separate-network play and four-player native battles remain to be verified.
 
 ## Windows quick start
 

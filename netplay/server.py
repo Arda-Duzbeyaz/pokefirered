@@ -42,6 +42,7 @@ LINK_TYPE_PLAYER_COUNTS = {
 LINK_COMMAND_WORDS = 8
 LINK_FRAME_WINDOW = 64
 LINK_PROGRESS_TIMEOUT = 8.0
+LINK_CONTINUATION_TIMEOUT = 15.0
 LINK_SAVE_TIMEOUT = 90.0
 WRITE_TIMEOUT = 5.0
 WORLD_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -69,6 +70,7 @@ class ClientSession:
     last_link_slot: int = 0
     state_flags: int = 0
     link_request_id: int | None = None
+    link_queued_at: float = 0.0
 
 
 @dataclass
@@ -181,6 +183,19 @@ class WorldServer:
                     now < link.save_deadlines[player_id] for player_id in link.saving_players
                 ):
                     await self._end_link_session(link.session_id, "link_progress_timeout")
+            for key in tuple(self.link_waiting):
+                waiting = self.link_waiting.get(key)
+                if key[2] is None or not waiting:
+                    continue
+                peers = [self.sessions[player_id] for player_id in waiting]
+                if now - peers[0].link_queued_at < LINK_CONTINUATION_TIMEOUT:
+                    continue
+                del self.link_waiting[key]
+                await asyncio.gather(
+                    *(self._send(peer.writer, self._link_join_failure(peer, "link_continuation_timeout"))
+                      for peer in peers),
+                    return_exceptions=True,
+                )
 
     @staticmethod
     def _integer(value: Any, minimum: int, maximum: int, field: str) -> int:
@@ -454,6 +469,14 @@ class WorldServer:
         if session_id is not None:
             await self._end_link_session(session_id, reason)
 
+    @staticmethod
+    def _link_join_failure(session: ClientSession, reason: str) -> dict[str, Any]:
+        return {
+            "type": "link_join_failed",
+            "requestId": session.link_request_id,
+            "reason": reason,
+        }
+
     async def _handle_link_join(self, session: ClientSession, message: dict[str, Any]) -> None:
         link_type = self._integer(message.get("linkType"), 0, 0xFFFF, "linkType")
         required_players = LINK_TYPE_PLAYER_COUNTS.get(link_type)
@@ -471,7 +494,8 @@ class WorldServer:
         continuation = None
         if link_type == 0x1144:
             if session.last_link_type not in (0x1111, 0x1122, 0x1133):
-                raise ProtocolError("link_session_required", "the trade animation needs its original partner")
+                await self._send(session.writer, self._link_join_failure(session, "link_session_required"))
+                return
             continuation = session.last_link_session_id
         elif link_type == 0x1122 and session.last_link_type in (0x1133, 0x1144):
             continuation = session.last_link_session_id
@@ -480,8 +504,14 @@ class WorldServer:
             required_players = session.last_link_player_count
 
         key = (session.world_id, link_type, continuation)
+        if continuation is not None and sum(
+            peer.last_link_session_id == continuation for peer in self.sessions.values()
+        ) < required_players:
+            await self._send(session.writer, self._link_join_failure(session, "link_partner_unavailable"))
+            return
         waiting = self.link_waiting.setdefault(key, [])
 
+        session.link_queued_at = time.monotonic()
         waiting.append(session.player_id)
         if len(waiting) < required_players:
             await self._send(session.writer, {

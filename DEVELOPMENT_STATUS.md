@@ -20,6 +20,10 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   Stopping an emulator removed its avatar, and restarting it recovered the
   same identity with one avatar. A running trainer selected the running step
   on the other core, and a change of facing propagated.
+- Four mGBA instances each rendered three distinct remote trainers over
+  TCP with 80 ms of added round-trip delay. All three peers received the
+  moving trainer's position after it stopped at an occupied tile. All
+  remaining peers removed a disconnected trainer.
 - Two separate mGBA processes exchanged move choices and attacks in a native
   single battle through a certificate-verified TLS server. The games
   recorded complementary win and loss outcomes, saved and returned to the
@@ -28,10 +32,15 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   choices and reconnected the same pair for the trade animation. Both games
   saved and returned to the trade menu. Fresh mGBA processes loaded both
   in-game saves and each retained its received Pokémon.
+- Both games entered the Trade Center through the actual Direct Corner
+  attendant, activity menu, save prompt and leader confirmation.
 - Cable Club releases and reopens the cable at several points. The server
   now preserves the previous participants and slots for the next battle or
   trade phase. The ROM recognises the post-confirmation trade link type
   `0x1144`. The four-player battle continuation has a host regression test.
+- A continuation with a missing original partner now ends the cable activity.
+  If the partner is still online but fails to rejoin that phase, the server
+  ends the wait after 15 seconds. Overworld presence remains connected.
 - The native flash write could exceed the normal cable progress timeout.
   Trade saves now signal one bounded window per player and verify the full
   flash sector before programming its commit byte. Online battle saves use
@@ -42,7 +51,7 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   recovered their overworld presence after aborting that cable session.
 - The cross-compiled ROM contains presence mailbox v4 and cable mailbox v6.
   The mailboxes remain 64 bytes at `0x020397E8` and 1320 bytes at
-  `0x02039828` respectively. The host suite covers 49 scenarios, including
+  `0x02039828` respectively. The host suite covers 51 scenarios, including
   frame ordering, stalls, reconnect, save-state cursor rewind and verified TLS.
 - Test kits include an xdelta patch and SHA-256 hashes for the exact
   baseline and generated ROM.
@@ -135,12 +144,14 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 
 ## Outstanding verification
 
-- Run the full receptionist interaction using in-game input. The emulator
-  fixtures run game scripts to start matchmaking and select the in-room spots.
+- The emulator fixtures use game scripts to select in-room battle and trade
+  spots. Manual navigation through both rooms remains to be exercised.
 - Verify double and four-player Multi Battles with independent mGBA instances.
 - Exercise the Windows launchers and two physically separate networks.
   TLS, certificate verification and join codes have passed local tests.
-- Stress simultaneous movement, high latency and disconnections during
-  gameplay.
+- Two players can both enter an empty tile on the same step with 80 ms of
+  added round-trip delay. Collision currently uses peer positions already
+  received by each game. Overlapping simultaneous steps are a known issue.
+- Stress higher latency and repeat disconnects during battles and trades.
 - The separate invitation broker still records consent only. Cable Club
   provides the current in-game entry point.

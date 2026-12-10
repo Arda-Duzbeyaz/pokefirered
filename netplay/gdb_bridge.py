@@ -420,7 +420,7 @@ class WorldConnection:
                 p["playerId"]: p for p in message.get("players", [])
                 if p.get("playerId") != self.player_id and p.get("online", True)
             }
-        elif kind in ("link_waiting", "link_ready") and (
+        elif kind in ("link_waiting", "link_ready", "link_join_failed") and (
             not self.link_join_requested
             or message.get("requestId") not in (None, self.link_request_id)
         ):
@@ -429,6 +429,10 @@ class WorldConnection:
             self.link_join_requested = True
             self.link_waiting = True
             self.link_type = int(message.get("linkType", 0))
+        elif kind == "link_join_failed":
+            self.link_waiting = False
+            self.link_failed = True
+            print(f"Cable Club could not continue: {message.get('reason', 'link join failed')}.")
         elif kind == "link_ready":
             self.link_join_requested = True
             self.link_waiting = False
