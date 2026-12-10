@@ -616,9 +616,10 @@ def run(args: argparse.Namespace) -> None:
     print(f"mGBA GDB: {args.gdb_host}:{args.gdb_port}")
     print(f"World server: {args.world_host}:{args.world_port} / {args.world}")
 
-    def make_world() -> WorldConnection:
+    def make_world(link_failed: bool = False) -> WorldConnection:
         connection = WorldConnection(args.world_host, args.world_port, args.world,
                                      args.trainer_name, args.gender, Path(args.identity_file))
+        connection.link_failed = link_failed
         connection.connect()
         print(f"Connected to world as {args.trainer_name!r}; identity saved locally.")
         return connection
@@ -653,10 +654,15 @@ def run(args: argparse.Namespace) -> None:
                     last_snapshot = now
             except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
                 print(f"World connection issue: {error}", file=sys.stderr)
+                link_session_lost = (
+                    world.link_join_requested
+                    or world.link_session_id is not None
+                    or world.link_failed
+                )
                 world.close()
                 while True:
                     try:
-                        world = make_world()
+                        world = make_world(link_failed=link_session_lost)
                         break
                     except OSError as reconnect_error:
                         print(f"World reconnect failed: {reconnect_error}; retrying in 2 seconds.", file=sys.stderr)
@@ -700,10 +706,15 @@ def run(args: argparse.Namespace) -> None:
                             last_local_state = local_state
                         except (OSError, BridgeError) as error:
                             print(f"World send failed: {error}", file=sys.stderr)
+                            link_session_lost = (
+                                world.link_join_requested
+                                or world.link_session_id is not None
+                                or world.link_failed
+                            )
                             world.close()
                             while True:
                                 try:
-                                    world = make_world()
+                                    world = make_world(link_failed=link_session_lost)
                                     break
                                 except OSError as reconnect_error:
                                     print(f"World reconnect failed: {reconnect_error}; retrying in 2 seconds.", file=sys.stderr)
