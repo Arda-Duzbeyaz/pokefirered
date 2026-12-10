@@ -1,110 +1,111 @@
 # FireRed multiplayer prototype
 
-This folder now contains three development pieces:
+This is the first online-presence slice for the Arda FireRed fork. Each player
+runs an independent FireRed game and save. A small TCP server relays trainer
+identity and overworld position; it does not run the cartridges in frame
+lockstep or own game progression.
 
-1. `server.py` — a small three-player world/presence server with SQLite-backed
-   trainer identities and last-known locations. Idle connections are released
-   after 30 seconds without a client message; the bridge sends a heartbeat every
-   five seconds and the server updates `last_seen` on each heartbeat.
-2. `src/netplay.c` / `include/netplay.h` — a fixed-layout EWRAM mailbox in the
-   FireRed game. The overworld loop publishes the local trainer state and
-   consumes two remote trainer states.
-3. `gdb_bridge.py` — a desktop-side development adapter that connects the
-   mailbox to mGBA's local GDB server and relays positions to `server.py`.
+## Current implementation
 
-The ROM integration reuses FireRed's existing linked-trainer sprite creation
-and graphics. It uses two link-player object slots for the two remote trainers;
-the local trainer remains the normal saved-game avatar. Netplay updates pause
-while FireRed's native Link/Union Room system owns those slots, and remote
-avatars are recreated at the destination after map transitions.
+- Three-player world cap: one local trainer plus two remote trainer slots.
+- SQLite-backed trainer identity and last-known map position.
+- Resume tokens, reconnect after disconnect/server restart, five-second
+  heartbeats, and 30-second idle-session cleanup.
+- FireRed publishes the local trainer state through a 52-byte EWRAM mailbox.
+- The desktop bridge reads/writes that mailbox through mGBA 0.10.x's local GDB
+  Remote Serial Protocol server.
+- Two remote avatars reuse FireRed's linked-trainer graphics and movement
+  animation.
+- Remote avatars are shown only when the remote and local trainer have the same
+  FireRed map group and map number.
 
-## Current scope
+## Independent play and interiors
 
-- Up to three trainers can occupy one named world.
-- Each trainer has an independent FireRed game instance and local save.
-- Trainer identity and last-known map/position are persisted by the server.
-- The server relays map, tile position, facing and gender.
-- Remote trainers are shown only when they are on the same map as the local
-  trainer. Map transitions are handled by hiding/removing trainers on other
-  maps and spawning them when they return to the same map.
-- The ROM mailbox is a 52-byte EWRAM structure with sequence counters to avoid
-  reading partially updated state.
+Every player keeps their own local save, party, badges, inventory, and story
+flags. The multiplayer server does not pause or gate an individual save. A
+player can continue playing normally when friends are offline or when the
+server is not running.
 
-Not implemented yet: battles, trading, shared Pokémon ownership, server-side
-collision validation, shared story flags, shared inventory, public account
-security, TLS, NAT traversal, or a finished standalone Windows launcher. Saves
-remain local to each player. The TCP world server is for development on
-localhost or a trusted LAN only; do not expose it directly to the public
-internet.
+Each game instance performs its own map transitions and scripts. A player
+entering a gym or building does not make another player wait: a trainer on a
+different map is hidden from the local view, and each player can complete that
+interior independently. If two players happen to be in the same map, their
+avatars can appear together.
 
-## Run the local world server
+This is presence/overworld multiplayer only. Battles, trading, shared Pokémon
+ownership, shared story flags, shared inventory, and authoritative collision
+handling are not implemented yet.
 
-From the repository root:
+## Windows quick start
+
+See [WINDOWS_QUICK_START.md](../WINDOWS_QUICK_START.md). The build artifact is
+intended to contain:
+
+- `pokefirered_modern.gba`
+- `pokefirered_modern.map`
+- `netplay/server.py` and `netplay/gdb_bridge.py`
+- `netplay/start-server.ps1` and `netplay/start-bridge.ps1`
+
+The Windows helpers start the local world server and connect an mGBA instance
+to it. The GDB server must remain bound to `127.0.0.1`.
+
+## Manual server and bridge commands
+
+From the repository/build-package root:
 
 ```sh
 python3 netplay/server.py --host 127.0.0.1 --port 8765 --db kanto-world.sqlite3
 ```
 
-For a trusted local network test, bind the server to the host computer's LAN
-interface (or `0.0.0.0`) and use that computer's LAN address as `--world-host`
-on each client. Public internet hosting needs transport security and account
-hardening first.
-
-## Build requirements
-
-The supplied FireRed decompilation requires the toolchain described in
-`INSTALL.md`. A normal build needs `agbcc` plus ARM binutils; a modern build
-needs devkitARM. The modified ROM should be built with its linker map file so
-the bridge can locate `gNetplayMailbox`.
-
-The current development environment does not yet have the ARM cross-toolchain,
-so a ROM build and in-emulator test have not been completed. The patch includes
-a GitHub Actions workflow that provisions the toolchain, builds the modern ROM,
-and uploads the ROM and linker map as an artifact.
-
-## Development bridge with mGBA 0.10.x
-
-This is a temporary integration adapter, not the final user-facing Windows
-application. It uses mGBA's local GDB Remote Serial Protocol to read/write the
-mailbox while the emulator runs.
-
-1. Build the modified FireRed ROM and retain `pokefirered.map`.
-2. Start the world server using the command above.
-3. Load the modified ROM in mGBA.
-4. In mGBA, open **Tools → GDB** (or the GDB server window in your build), keep
-   the local bind address at `127.0.0.1`, and start the server on port `2345`.
-5. Run the bridge from the repository root:
-
-   ```sh
-   python3 netplay/gdb_bridge.py \
-     --map-file pokefirered.map \
-     --world-host 127.0.0.1 \
-     --trainer-name ASH \
-     --gender 0
-   ```
-
-   Use `--gender 1` for the female avatar. The bridge stores a private resume
-   token in `~/.firered-netplay-identity.json` so the same trainer can reconnect.
-
-For multiple game instances on one development PC, start a separate mGBA GDB
-server on a different local port for each instance (for example 2345, 2346,
-2347) and pass the matching `--gdb-port` to each bridge. Each instance must
-have its own identity file and trainer name.
-
-The GDB server is intentionally local-only and unauthenticated. Do not bind it
-to a public interface or forward port 2345 through a router.
-
-## Tests
-
-From the repository root:
+In mGBA, load the modified ROM and start **Tools → GDB** on
+`127.0.0.1:2345`. In another terminal:
 
 ```sh
-python3 -m unittest discover -s netplay -v
+python3 netplay/gdb_bridge.py \
+  --map-file pokefirered_modern.map \
+  --world-host 127.0.0.1 \
+  --trainer-name ARDA \
+  --gender 0
 ```
 
-The test suite currently has 22 host-side tests. It covers the three-player
-world server, the bridge client against a live local server, reconnect
-persistence, movement relay, coalesced welcome/notification messages, mailbox
-layout and sequence protocol, GDB packet framing (including no-ack mode),
-map-symbol lookup, and stale resume-token recovery. These
-tests do not replace an ARM ROM build or a real three-instance emulator test.
+Use `--gender 1` for the female avatar. The bridge stores a private resume
+token in the user's identity JSON file. Keep that file to reconnect as the same
+trainer.
+
+For a second mGBA instance on the same computer, start its GDB server on a
+different local port (for example 2346) and use `--gdb-port 2346` plus a
+different identity file. Each instance needs its own game save.
+
+## Network security
+
+The current world server protocol is an unauthenticated, unencrypted
+development protocol. It is suitable only for localhost or a trusted LAN.
+Do not port-forward TCP 8765 or expose it directly to the public internet.
+The mGBA GDB server is local-only and must never be exposed to a network.
+
+Before remote friends connect over the public internet, the server needs secure
+transport, account/session hardening, abuse/rate controls, and a deployment
+strategy. A private encrypted network can be considered for an interim test,
+but it does not replace production hardening.
+
+## Validation status
+
+- 22/22 Python host-side server, bridge, and mailbox tests pass.
+- GitHub Actions successfully built `pokefirered_modern.gba`, verified
+  `gNetplayMailbox` in EWRAM, and uploaded the ROM and linker map.
+- The user has confirmed the ROM starts and runs without crashing in mGBA.
+- A live two-instance mGBA bridge test is still required. Passing unit tests and
+  compiling the ROM do not prove that two real game instances can see and move
+  around each other.
+
+## Next engineering gates
+
+1. Complete the live two-instance mGBA presence test, including movement,
+   facing, map transitions, disconnect, and reconnect.
+2. Add a safe remote-hosting option for friends on different networks.
+3. Implement player challenge/invitation and battle-session handoff using
+   FireRed's existing link-battle engine with a network transport adapter.
+4. Implement trading as a separate negotiated session using FireRed's existing
+   trade flow, with explicit confirmation and disconnect recovery.
+5. Build the standalone Windows client by embedding mGBA and replacing the
+   temporary GDB bridge with an in-process memory/link adapter.
