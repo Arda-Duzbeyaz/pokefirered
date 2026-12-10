@@ -753,8 +753,10 @@ def main() -> None:
     parser.add_argument("--identity-file", default=str(Path.home() / ".firered-netplay-identity.json"))
     parser.add_argument("--poll-interval", type=float, default=0.1)
     args = parser.parse_args()
-    if not args.map_file and args.mailbox_address is None:
-        parser.error("provide --map-file or --mailbox-address")
+    if not args.map_file and (
+        args.mailbox_address is None or args.link_mailbox_address is None
+    ):
+        parser.error("provide --map-file or both mailbox address overrides")
     if not 0.01 <= args.poll_interval <= 1.0:
         parser.error("--poll-interval must be between 0.01 and 1.0 seconds")
     run(args)
