@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 MAILBOX_MAGIC = 0x4B4E544F
-MAILBOX_VERSION = 1
+MAILBOX_VERSION = 2
 MAILBOX_HEADER = struct.Struct("<IHHII")
 PLAYER_STATE = struct.Struct("<8BI")
 REMOTE_PLAYER_COUNT = 3
