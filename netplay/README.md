@@ -19,8 +19,9 @@ lockstep or own game progression.
   animation.
 - Remote avatars are shown only when the remote and local trainer have the same
   FireRed map group and map number.
-- A second EWRAM mailbox, `gNetplayLinkMailbox`, carries native eight-word
-  FireRed link command frames between the ROM and desktop bridge.
+- A compact, versioned EWRAM mailbox, `gNetplayLinkMailbox`, carries native
+  eight-word FireRed link command frames between the ROM and desktop bridge.
+  Its session-generation counter distinguishes successive Cable Club activities.
 - The server brokers Cable Club sessions by native FireRed link type. Trade,
   standard battle, single battle, and double battle sessions require two
   matching players; multi battle requires four.
@@ -31,7 +32,10 @@ lockstep or own game progression.
 
 The native link transport is experimental. A successful session handshake and
 frame relay are not yet proof that the in-game battle or trade flow is fully
-working; those require live Cable Club tests.
+working; those require live Cable Club tests. If the world connection drops
+during a link session, the bridge marks that session failed so FireRed exits
+the link activity cleanly; players must reconnect and re-enter the Cable Club
+rather than resuming a battle mid-stream.
 
 ## Independent play and interiors
 
