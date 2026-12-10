@@ -6,8 +6,10 @@ on:
       - "multiplayer/**"
     paths:
       - ".github/workflows/multiplayer-build.yml"
+      - ".gitignore"
       - "src/**"
       - "include/**"
+      - "netplay/**"
       - "data/**"
       - "asm/**"
       - "Makefile"
@@ -17,8 +19,10 @@ on:
   pull_request:
     paths:
       - ".github/workflows/multiplayer-build.yml"
+      - ".gitignore"
       - "src/**"
       - "include/**"
+      - "netplay/**"
       - "data/**"
       - "asm/**"
       - "Makefile"
@@ -45,18 +49,59 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential gcc-arm-none-eabi binutils-arm-none-eabi libpng-dev
+          sudo apt-get install --yes build-essential gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libpng-dev python3 clang lld llvm
 
-      - name: Build FireRed with modern ARM GCC
+      - name: Run multiplayer host tests
+        run: |
+          if [ -d netplay ]; then
+            python3 -m unittest discover -s netplay -v
+          else
+            echo "Multiplayer source is not integrated yet; skipping host tests."
+          fi
+
+      - name: Check modified FireRed C files
+        run: |
+          if [ -f src/netplay.c ]; then
+            gcc -std=gnu89 -fsyntax-only -iquote include src/netplay.c
+            gcc -std=gnu89 -fsyntax-only -iquote include src/overworld.c
+          else
+            echo "Multiplayer C overlay is not integrated yet; skipping syntax checks."
+          fi
+
+      - name: Cross-compile multiplayer integration for ARM7TDMI
+        run: |
+          if [ -f netplay/arm_smoke.sh ]; then
+            bash netplay/arm_smoke.sh
+          else
+            echo "Multiplayer ARM smoke test is not integrated yet; skipping."
+          fi
+
+      - name: Build modern FireRed ROM
         run: make -j2 firered_modern
 
-      - name: Verify ROM output
+      - name: Verify ROM and multiplayer mailbox
         run: |
           test -s pokefirered_modern.gba
           file pokefirered_modern.gba
           sha1sum pokefirered_modern.gba
+          if [ -f src/netplay.c ]; then
+            python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("pokefirered_modern.map").read_text(errors="replace")
+          match = re.search(r"^\\s*0x([0-9a-fA-F]{8})\\s+gNetplayMailbox\\b", text, re.MULTILINE)
+          if not match:
+              raise SystemExit("gNetplayMailbox was not found in the linker map")
+          address = int(match.group(1), 16)
+          if not 0x02000000 <= address < 0x02040000:
+              raise SystemExit(f"gNetplayMailbox is outside EWRAM: 0x{address:08X}")
+          print(f"gNetplayMailbox located in EWRAM at 0x{address:08X}")
+          PY
+          else
+            echo "No multiplayer mailbox in this baseline ROM."
+          fi
 
-      - name: Upload ROM and map
+      - name: Upload ROM and linker map
         uses: actions/upload-artifact@v4
         with:
           name: pokefirered-modern-gba
