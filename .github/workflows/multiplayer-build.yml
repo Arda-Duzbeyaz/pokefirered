@@ -6,6 +6,7 @@ on:
       - "multiplayer/**"
     paths:
       - ".github/workflows/multiplayer-build.yml"
+      - "WINDOWS_QUICK_START.md"
       - ".gitignore"
       - "src/**"
       - "include/**"
@@ -19,6 +20,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/multiplayer-build.yml"
+      - "WINDOWS_QUICK_START.md"
       - ".gitignore"
       - "src/**"
       - "include/**"
