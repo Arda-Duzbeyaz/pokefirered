@@ -7,9 +7,9 @@
 EWRAM_DATA volatile struct NetplayMailbox gNetplayMailbox;
 EWRAM_DATA volatile struct NetplayLinkMailbox gNetplayLinkMailbox;
 typedef char NetplayMailboxSizeMustBe64Bytes[(sizeof(struct NetplayMailbox) == 64) ? 1 : -1];
-typedef char NetplayLinkMailboxSizeMustBe5672Bytes[(sizeof(struct NetplayLinkMailbox) == 5672) ? 1 : -1];
-typedef char NetplayLinkTxPacketSizeMustBe20Bytes[(sizeof(struct NetplayLinkTxPacket) == 20) ? 1 : -1];
-typedef char NetplayLinkRxPacketSizeMustBe68Bytes[(sizeof(struct NetplayLinkRxPacket) == 68) ? 1 : -1];
+typedef char NetplayLinkMailboxSizeMustBe1316Bytes[(sizeof(struct NetplayLinkMailbox) == 1316) ? 1 : -1];
+typedef char NetplayLinkTxPacketSizeMustBe16Bytes[(sizeof(struct NetplayLinkTxPacket) == 16) ? 1 : -1];
+typedef char NetplayLinkRxPacketSizeMustBe64Bytes[(sizeof(struct NetplayLinkRxPacket) == 64) ? 1 : -1];
 
 static bool8 sNetplayInitialized;
 static u32 sLastRemoteSequence;
@@ -76,7 +76,6 @@ void Netplay_Init(void)
     gNetplayLinkMailbox.txReadSequence = 0;
     gNetplayLinkMailbox.rxWriteSequence = 0;
     gNetplayLinkMailbox.rxReadSequence = 0;
-    gNetplayLinkMailbox.nextFrameSequence = 1;
     memset((void *)gNetplayLinkMailbox.tx, 0, sizeof(gNetplayLinkMailbox.tx));
     memset((void *)gNetplayLinkMailbox.rx, 0, sizeof(gNetplayLinkMailbox.rx));
 
@@ -260,9 +259,7 @@ bool8 Netplay_LinkPushFrame(const u16 *words)
         return FALSE;
 
     packet = (struct NetplayLinkTxPacket *)&gNetplayLinkMailbox.tx[writeSequence % NETPLAY_LINK_QUEUE_CAPACITY];
-    packet->frameSequence = gNetplayLinkMailbox.nextFrameSequence;
     memcpy(packet->words, words, sizeof(packet->words));
-    gNetplayLinkMailbox.nextFrameSequence++;
     /* Publish the packet only after its contents have been copied. */
     gNetplayLinkMailbox.txWriteSequence = writeSequence + 1;
     return TRUE;
@@ -278,7 +275,6 @@ bool8 Netplay_LinkPopFrame(struct NetplayLinkRxPacket *frame)
         return FALSE;
 
     packet = &gNetplayLinkMailbox.rx[readSequence % NETPLAY_LINK_QUEUE_CAPACITY];
-    frame->frameSequence = packet->frameSequence;
     memcpy(frame->words, (const void *)packet->words, sizeof(frame->words));
     gNetplayLinkMailbox.rxReadSequence = readSequence + 1;
     return TRUE;
