@@ -50,6 +50,10 @@ void Netplay_Init(void)
 {
     u8 i;
 
+    /* Initialise EWRAM-backed avatar tracking at runtime. The EWRAM linker
+     * segment is NOLOAD, so non-zero C initializers are not applied at boot. */
+    Overworld_ResetNetplayTrainerTracking();
+
     gNetplayMailbox.magic = 0;
     gNetplayMailbox.version = NETPLAY_MAILBOX_VERSION;
     gNetplayMailbox.size = sizeof(struct NetplayMailbox);

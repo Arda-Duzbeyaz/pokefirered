@@ -53,8 +53,15 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   native link slots are cleared. The link-state callback also refreshes online
   presence while the overworld is active and no native link partners are
   connected, so a remote avatar can respawn after a cancelled matchmaking wait.
-- These are source-level fixes; unified ROM build and two-instance gameplay
-  regression checks are pending.
+- A follow-up audit found that the EWRAM linker segment is `NOLOAD` and the
+  startup code clears it. The static non-zero initializer for
+  `sNetplayTrainerObjectEventIds` therefore was not applied at runtime:
+  its zero value could be mistaken for object event 0 (the local trainer).
+  Removal now requires an active matching remote link slot and explicitly
+  protects the local player's object-event ID. Tracking is initialised and
+  stale remote avatars are safely cleaned by `Netplay_Init`.
+- This is a source-level root-cause fix; the new ROM build and standalone
+  plus two-instance gameplay regression checks are pending.
 
 ## Next gates
 

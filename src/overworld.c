@@ -3503,21 +3503,44 @@ void Overworld_RemoveNetplayTrainer(u8 remotePlayerId)
     if (remotePlayerId >= NETPLAY_REMOTE_PLAYER_COUNT)
         return;
 
+    linkPlayerObjEvent = &gLinkPlayerObjectEvents[remotePlayerId];
     objEventId = sNetplayTrainerObjectEventIds[remotePlayerId];
-    if (objEventId >= OBJECT_EVENTS_COUNT)
+
+    /* EWRAM is NOLOAD and is cleared at boot: C static initializers do not
+     * seed this tracking array. Never deactivate an object unless the
+     * matching remote link slot actively owns it. This also protects the
+     * local trainer (normally object event 0) from a zero-filled stale ID. */
+    if (objEventId >= OBJECT_EVENTS_COUNT
+        || !linkPlayerObjEvent->active
+        || linkPlayerObjEvent->objEventId != objEventId
+        || objEventId == gPlayerAvatar.objectEventId)
+    {
+        sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
         return;
+    }
 
     objEvent = &gObjectEvents[objEventId];
     if (objEvent->active && objEvent->spriteId < MAX_SPRITES)
         DestroySprite(&gSprites[objEvent->spriteId]);
+
     objEvent->active = FALSE;
     objEvent->spriteId = MAX_SPRITES;
-
-    linkPlayerObjEvent = &gLinkPlayerObjectEvents[remotePlayerId];
-    if (linkPlayerObjEvent->active && linkPlayerObjEvent->objEventId == objEventId)
-        ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
-
+    ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
     sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
+}
+
+void Overworld_ResetNetplayTrainerTracking(void)
+{
+    u8 i;
+
+    /* Remove any previously tracked remote avatars, then initialise every
+     * EWRAM-backed slot explicitly. EWRAM is NOLOAD so the initializer above
+     * the array declaration is not copied into RAM by the game startup code. */
+    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+    {
+        Overworld_RemoveNetplayTrainer(i);
+        sNetplayTrainerObjectEventIds[i] = OBJECT_EVENTS_COUNT;
+    }
 }
 
 bool8 Overworld_IsNetplayTrainerObjectEvent(u8 objectEventId)
