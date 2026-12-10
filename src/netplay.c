@@ -7,7 +7,7 @@
 EWRAM_DATA volatile struct NetplayMailbox gNetplayMailbox;
 EWRAM_DATA volatile struct NetplayLinkMailbox gNetplayLinkMailbox;
 typedef char NetplayMailboxSizeMustBe64Bytes[(sizeof(struct NetplayMailbox) == 64) ? 1 : -1];
-typedef char NetplayLinkMailboxSizeMustBe1316Bytes[(sizeof(struct NetplayLinkMailbox) == 1316) ? 1 : -1];
+typedef char NetplayLinkMailboxSizeMustBe1320Bytes[(sizeof(struct NetplayLinkMailbox) == 1320) ? 1 : -1];
 typedef char NetplayLinkTxPacketSizeMustBe16Bytes[(sizeof(struct NetplayLinkTxPacket) == 16) ? 1 : -1];
 typedef char NetplayLinkRxPacketSizeMustBe64Bytes[(sizeof(struct NetplayLinkRxPacket) == 64) ? 1 : -1];
 
@@ -76,6 +76,7 @@ void Netplay_Init(void)
     gNetplayLinkMailbox.txReadSequence = 0;
     gNetplayLinkMailbox.rxWriteSequence = 0;
     gNetplayLinkMailbox.rxReadSequence = 0;
+    gNetplayLinkMailbox.sessionGeneration = 0;
     memset((void *)gNetplayLinkMailbox.tx, 0, sizeof(gNetplayLinkMailbox.tx));
     memset((void *)gNetplayLinkMailbox.rx, 0, sizeof(gNetplayLinkMailbox.rx));
 
@@ -215,6 +216,9 @@ bool8 Netplay_LinkBegin(u16 linkType)
     gNetplayLinkMailbox.txReadSequence = 0;
     gNetplayLinkMailbox.rxWriteSequence = 0;
     gNetplayLinkMailbox.rxReadSequence = 0;
+    gNetplayLinkMailbox.sessionGeneration++;
+    if (gNetplayLinkMailbox.sessionGeneration == 0)
+        gNetplayLinkMailbox.sessionGeneration = 1;
     gNetplayLinkMailbox.gameFlags = NETPLAY_LINK_GAME_JOIN_REQUESTED;
     return TRUE;
 }
