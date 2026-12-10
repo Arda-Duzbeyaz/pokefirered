@@ -661,6 +661,7 @@ def run(args: argparse.Namespace) -> None:
 
     def release_world_presence() -> None:
         nonlocal world, pending_link_failure, slot_map, last_remote_signature, last_snapshot
+        nonlocal last_local_sequence, last_local_state
         if world is None:
             return
         pending_link_failure = pending_link_failure or (
@@ -673,6 +674,10 @@ def run(args: argparse.Namespace) -> None:
         slot_map = {}
         last_remote_signature = None
         last_snapshot = 0.0
+        # A resumed world session must publish the current emulator position
+        # immediately rather than reusing the server's persisted old position.
+        last_local_sequence = -1
+        last_local_state = None
 
     try:
         while True:
