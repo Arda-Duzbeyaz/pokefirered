@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bridge FireRed's EWRAM mailbox to the three-player world server via mGBA GDB.
+"""Bridge FireRed's EWRAM mailbox to the four-player world server via mGBA GDB.
 
 This is a development adapter. It expects mGBA's local GDB server to be enabled
 on 127.0.0.1:2345 and a ROM map file containing the gNetplayMailbox symbol.
@@ -21,7 +21,8 @@ MAILBOX_MAGIC = 0x4B4E544F
 MAILBOX_VERSION = 1
 MAILBOX_HEADER = struct.Struct("<IHHII")
 PLAYER_STATE = struct.Struct("<8BI")
-MAILBOX_SIZE = MAILBOX_HEADER.size + PLAYER_STATE.size * 3
+REMOTE_PLAYER_COUNT = 3
+MAILBOX_SIZE = MAILBOX_HEADER.size + PLAYER_STATE.size * (1 + REMOTE_PLAYER_COUNT)
 LOCAL_STATE_OFFSET = MAILBOX_HEADER.size
 REMOTE_SEQUENCE_OFFSET = 12
 REMOTE_STATES_OFFSET = MAILBOX_HEADER.size + PLAYER_STATE.size
@@ -333,17 +334,17 @@ def encode_player(player: dict[str, Any] | None) -> bytes:
 
 def assign_remote_slots(players: dict[str, dict[str, Any]], local_player_id: str,
                         previous: dict[str, int] | None = None) -> dict[str, int]:
-    """Keep slots stable while possible; use the two lowest free slots for newcomers."""
+    """Keep slots stable while possible; use the lowest free remote slots for newcomers."""
     previous = previous or {}
     active_ids = sorted(pid for pid in players if pid != local_player_id)
     assigned: dict[str, int] = {}
     for pid in active_ids:
         slot = previous.get(pid)
-        if slot in (0, 1) and slot not in assigned.values():
+        if slot in range(REMOTE_PLAYER_COUNT) and slot not in assigned.values():
             assigned[pid] = slot
     for pid in active_ids:
         if pid not in assigned:
-            free = next((slot for slot in (0, 1) if slot not in assigned.values()), None)
+            free = next((slot for slot in range(REMOTE_PLAYER_COUNT) if slot not in assigned.values()), None)
             if free is not None:
                 assigned[pid] = free
     return assigned
@@ -353,7 +354,7 @@ def publish_remote_states(gdb: GDBRemote, mailbox_address: int,
                           players: dict[str, dict[str, Any]], local_player_id: str,
                           previous_slots: dict[str, int] | None = None) -> dict[str, int]:
     slots = assign_remote_slots(players, local_player_id, previous_slots)
-    states = [b"\0" * PLAYER_STATE.size for _ in range(2)]
+    states = [b"\0" * PLAYER_STATE.size for _ in range(REMOTE_PLAYER_COUNT)]
     for player_id, slot in slots.items():
         states[slot] = encode_player(players[player_id])
     header = gdb.read_memory(mailbox_address, MAILBOX_HEADER.size)
