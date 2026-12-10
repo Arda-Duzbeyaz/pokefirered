@@ -22,7 +22,7 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   negotiation, tested in its prior successful build:
   https://github.com/Arda-Duzbeyaz/pokefirered/actions/runs/48477932240
 
-## Consolidated candidate
+## Consolidated build — CI verified
 
 - Retains the phase-two native link adapter, bridge, Cable Club tests and
   both EWRAM mailboxes, and adds the foundation invitation handlers/tests.
@@ -32,12 +32,18 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 - Invitation consent is still separate from native link matchmaking; no
   direct overworld invitation UI or automatic handoff is implemented.
 - Build artifact includes diagnostic launchers and test instructions.
-- Unified-branch CI and live gameplay validation are required before this
-  candidate can replace the known working local setup.
+- Unified build commit `1ff5b8a8d6a5cf44445bda85cd1f8dc6cf904699` passed CI on
+  10 December 2026: all 37 host tests passed, the ARM FireRed ROM compiled,
+  and both EWRAM mailboxes were verified without overlap. Presence mailbox:
+  `0x020397E8` (64 bytes); native link mailbox: `0x02039828` (1320 bytes).
+- Successful build and download: https://github.com/Arda-Duzbeyaz/pokefirered/actions/runs/48578191324
+  Artifact `pokefirered-modern-gba`, ID `16420733960`, expires 24 December 2026.
+  Use the ROM, map and bridge from the same package; keep the previous
+  working setup intact. Live gameplay remains unverified on this build.
 
 ## Next gates
 
-1. Verify unified CI host tests, ROM build and both mailbox checks.
+1. Unified CI, ROM build and both mailbox checks — complete.
 2. With backup copies of distinct saves, test two-player movement, map
    transitions, disconnect/reconnect, then a native Cable Club single battle.
 3. Test native trading using disposable saves, including interruptions and
@@ -51,3 +57,12 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 Each player's original game, party, inventory, story and save remain
 independent. Public internet security, finished battles/trades, standalone
 Windows application and cooperative story gameplay are not complete.
+
+## Transport review notes
+
+Before shipping beyond local development, add regression coverage for missing
+link-frame sequences, queue saturation, frame ordering and link-session
+progress timeouts. Code inspection identified potential command loss on ROM
+queue overflow; these are review findings, not confirmed live failures.
+Collect the first two-player Cable Club trace before changing native timing
+assumptions. Do not test trades with irreplaceable saves.
