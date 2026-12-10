@@ -13,7 +13,8 @@ lockstep or own game progression.
   heartbeats, and 30-second idle-session cleanup.
 - FireRed publishes the local trainer state through a 64-byte EWRAM mailbox.
 - The desktop bridge reads/writes that mailbox through mGBA 0.10.x's local GDB
-  Remote Serial Protocol server.
+  Remote Serial Protocol server. It sends the GDB continue command immediately
+  after attaching, because mGBA pauses emulation when a debugger connects.
 - Three remote avatars reuse FireRed's linked-trainer graphics and movement
   animation.
 - Remote avatars are shown only when the remote and local trainer have the same
@@ -79,12 +80,12 @@ different identity file. Each instance needs its own game save.
 
 ## Diagnose mGBA GDB memory reads
 
-If the bridge reports a timeout for an `m...` memory-read command, stop the
-bridge with Ctrl+C while leaving mGBA running. Double-click
-`netplay/diagnose-mgba-gdb.bat`. The diagnostic makes four read-only probes:
-EWRAM base (4 bytes), then the FireRed mailbox address (4, 16, and 64 bytes).
-It does not write to or change game memory. Share the full output so the
-failing address/size can be isolated before changing the bridge again.
+If a bridge build connects to mGBA but memory reads time out, stop the bridge
+with Ctrl+C while leaving mGBA and the world server running. Double-click
+`netplay/diagnose-mgba-gdb.bat`. The diagnostic uses one GDB connection and
+sends the continue command before its four read-only probes. This matters
+because mGBA pauses emulation when a GDB debugger attaches. Share the full
+output so the first failing address/size can be isolated.
 
 ## Network security
 
