@@ -151,7 +151,7 @@ jobs:
           text = Path("pokefirered_modern.map").read_text(errors="replace")
           symbols = {
               "gNetplayMailbox": 64,
-              "gNetplayLinkMailbox": 1316,
+              "gNetplayLinkMailbox": 1320,
           }
           addresses = {}
           for symbol, size in symbols.items():
