@@ -387,7 +387,7 @@ class GDBBridgeTests(unittest.TestCase):
         client = GDBRemote(host, port)
         try:
             client.resume()
-            self.assertEqual(client.read_memory(0x02000000, 4), b"\\x01\\x02\\x03\\x04")
+            self.assertEqual(client.read_memory(0x02000000, 4), b"\x01\x02\x03\x04")
         finally:
             client.close()
         thread.join(timeout=2)
