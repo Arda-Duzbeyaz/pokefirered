@@ -219,8 +219,13 @@ class GDBBridgeTests(unittest.TestCase):
     def test_map_symbol_parser(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "firered.map"
-            path.write_text(" 0x0201c120                gNetplayMailbox\n", encoding="utf-8")
+            path.write_text(
+                " 0x0201c120                gNetplayMailbox\n"
+                " 0x0201c160                gNetplayLinkMailbox\n",
+                encoding="utf-8",
+            )
             self.assertEqual(parse_map_symbol(path), 0x0201C120)
+            self.assertEqual(parse_map_symbol(path, "gNetplayLinkMailbox"), 0x0201C160)
 
     def test_map_symbol_must_be_in_ewram(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -241,6 +246,11 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(MAILBOX_HEADER.size, 16)
         self.assertEqual(PLAYER_STATE.size, 12)
         self.assertEqual(MAILBOX_SIZE, 64)
+        self.assertEqual(LINK_MAILBOX_HEADER.size, 40)
+        self.assertEqual(LINK_TX_PACKET.size, 20)
+        self.assertEqual(LINK_RX_PACKET.size, 68)
+        self.assertEqual(LINK_MAILBOX_SIZE, 5672)
+        self.assertEqual(LINK_QUEUE_CAPACITY, 64)
         self.assertEqual(MAILBOX_HEADER.unpack(struct.pack("<IHHII", MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4)),
                          (MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4))
 
