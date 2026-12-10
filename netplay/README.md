@@ -43,11 +43,13 @@ lockstep or own game progression.
   player-object slots.
 
 The native link transport is experimental. Once a session is ready, the
-bridge prints two-second Cable Club transport counters (frames sent/received
-and queue depth) to help distinguish matchmaking stalls from command-transport
-stalls. A successful session handshake and frame relay are not yet proof that
-the in-game battle or trade flow is fully working; those require live Cable
-Club tests. If the world connection drops
+bridge prints two-second Cable Club transport counters, separates idle frames
+from non-empty received frames, and reports per-slot native command counts
+(`LINK_TYPE`, `BLOCK_INIT`, `BLOCK_CONT`, and others). These diagnostics help
+show whether a freeze is before the player-data handshake, during block transfer,
+or after the game receives the commands. A successful session handshake and
+frame relay are not yet proof that the in-game battle or trade flow is fully
+working; those still require live Cable Club tests. If the world connection drops
 during a link session, the bridge marks that session failed so FireRed exits
 the link activity cleanly; players must reconnect and re-enter the Cable Club
 rather than resuming a battle mid-stream.

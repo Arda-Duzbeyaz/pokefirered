@@ -45,6 +45,30 @@ LINK_TX_OFFSET = LINK_MAILBOX_HEADER.size
 LINK_RX_OFFSET = LINK_TX_OFFSET + LINK_QUEUE_CAPACITY * LINK_TX_PACKET.size
 LINK_MAILBOX_SIZE = LINK_RX_OFFSET + LINK_QUEUE_CAPACITY * LINK_RX_PACKET.size
 
+LINK_COMMAND_LABELS = {
+    0x2222: "LINK_TYPE",
+    0xBBBB: "BLOCK_INIT",
+    0x8888: "BLOCK_CONT",
+    0xCCCC: "BLOCK_REQUEST",
+    0xCAFE: "HELD_KEYS",
+    0x5FFF: "READY_CLOSE",
+    0x2FFE: "READY_STANDBY",
+}
+
+
+def increment_link_command_count(counts: dict[int, int], command: int) -> None:
+    command &= 0xFFFF
+    if command:
+        counts[command] = counts.get(command, 0) + 1
+
+
+def format_link_command_counts(counts: dict[int, int]) -> str:
+    parts = []
+    for command, count in sorted(counts.items()):
+        label = LINK_COMMAND_LABELS.get(command, f"0x{command:04X}")
+        parts.append(f"{label}={count}")
+    return ", ".join(parts) or "none"
+
 
 class BridgeError(RuntimeError):
     pass
@@ -210,6 +234,10 @@ class WorldConnection:
         self.link_generation: int | None = None
         self.link_tx_frames = 0
         self.link_rx_frames = 0
+        self.link_rx_total_frames = 0
+        self.link_rx_idle_frames = 0
+        self.link_tx_commands: dict[int, int] = {}
+        self.link_rx_commands: list[dict[int, int]] = [{} for _ in range(4)]
         self.link_tx_pending = 0
         self.link_rx_pending = 0
         self.link_last_diag = 0.0
@@ -350,6 +378,10 @@ class WorldConnection:
             self.link_failed = False
             self.link_tx_frames = 0
             self.link_rx_frames = 0
+            self.link_rx_total_frames = 0
+            self.link_rx_idle_frames = 0
+            self.link_tx_commands = {}
+            self.link_rx_commands = [{} for _ in range(4)]
             self.link_tx_pending = 0
             self.link_rx_pending = 0
             self.link_last_diag = time.monotonic()
@@ -584,6 +616,11 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
             # FireRed frame; the ring read counter therefore supplies its seq.
             world.send_link_frame(world.link_session_id, tx_read + 1, list(words))
             world.link_tx_frames = getattr(world, "link_tx_frames", 0) + 1
+            tx_command_counts = getattr(world, "link_tx_commands", None)
+            if tx_command_counts is None:
+                tx_command_counts = {}
+                world.link_tx_commands = tx_command_counts
+            increment_link_command_count(tx_command_counts, words[0])
             tx_read += 1
             gdb.write_memory(mailbox_address + 24, struct.pack("<I", tx_read))
 
@@ -602,6 +639,14 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
             or len(commands) != frame_players
         ):
             raise BridgeError("world server sent an invalid Cable Club frame")
+        world.link_rx_total_frames = getattr(world, "link_rx_total_frames", 0) + 1
+        rx_command_counts = getattr(world, "link_rx_commands", None)
+        if rx_command_counts is None or len(rx_command_counts) != 4:
+            rx_command_counts = [{} for _ in range(4)]
+            world.link_rx_commands = rx_command_counts
+        for slot in range(frame_players):
+            increment_link_command_count(rx_command_counts[slot], commands[slot][0])
+
         flattened: list[int] = []
         for slot in range(4):
             words = commands[slot] if slot < frame_players else [0] * 8
@@ -614,6 +659,9 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
         # FireRed's physical cable receiver only queues a completed transfer
         # when at least one player sent a non-zero command word.
         if not any(flattened):
+            # Count idle frames separately: they are intentionally omitted from
+            # the ROM RX ring, so TX and non-empty RX totals are not comparable.
+            world.link_rx_idle_frames = getattr(world, "link_rx_idle_frames", 0) + 1
             world.link_frames.pop(0)
             continue
         packet = LINK_RX_PACKET.pack(*flattened)
@@ -796,9 +844,22 @@ def run(args: argparse.Namespace) -> None:
                         "Cable Club traffic: "
                         f"sent={world.link_tx_frames} frames "
                         f"(pending {world.link_tx_pending}), "
-                        f"received={world.link_rx_frames} frames "
-                        f"(pending {world.link_rx_pending}), "
+                        f"received={world.link_rx_total_frames} server frames "
+                        f"({world.link_rx_frames} non-empty, "
+                        f"{world.link_rx_idle_frames} idle skipped; "
+                        f"pending {world.link_rx_pending}), "
                         f"server_queue={len(world.link_frames)}."
+                    )
+                    tx_command_counts = getattr(world, "link_tx_commands", {})
+                    rx_command_counts = getattr(world, "link_rx_commands", [{} for _ in range(4)])
+                    rx_summary = "; ".join(
+                        f"slot {slot + 1}: {format_link_command_counts(rx_command_counts[slot])}"
+                        for slot in range(world.link_player_count)
+                    )
+                    local_slot = world.link_slot + 1 if world.link_slot is not None else "?"
+                    print(
+                        f"Cable Club commands: TX slot {local_slot}: "
+                        f"{format_link_command_counts(tx_command_counts)}; RX {rx_summary}."
                     )
                     world.link_last_diag = now
                 time.sleep(max(0.01, args.poll_interval))

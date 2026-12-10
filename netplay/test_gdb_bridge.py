@@ -503,6 +503,60 @@ class GDBBridgeTests(unittest.TestCase):
             tuple(incoming_commands[0] + incoming_commands[1] + [0] * 16),
         )
         self.assertEqual(world.link_frames, [])
+        self.assertEqual(world.link_tx_commands, {0xAABB: 1})
+        self.assertEqual(world.link_rx_total_frames, 1)
+        self.assertEqual(world.link_rx_idle_frames, 0)
+        self.assertEqual(world.link_rx_commands[0], {0x2222: 1})
+        self.assertEqual(world.link_rx_commands[1], {0xCAFE: 1})
+
+    def test_link_mailbox_counts_idle_server_frames_without_injecting_them(self):
+        class FakeGDB:
+            def __init__(self, base):
+                self.base = base
+                self.data = bytearray(LINK_MAILBOX_SIZE)
+                LINK_MAILBOX_HEADER.pack_into(
+                    self.data, 0,
+                    LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
+                    LINK_GAME_JOIN_REQUESTED,
+                    LINK_BRIDGE_CONNECTED | LINK_BRIDGE_SESSION_READY,
+                    0x2233, 0, 2, 0, 0, 0, 0, 1,
+                )
+
+            def read_memory(self, address, size):
+                start = address - self.base
+                return bytes(self.data[start:start + size])
+
+            def write_memory(self, address, data):
+                start = address - self.base
+                self.data[start:start + len(data)] = data
+
+        class FakeWorld:
+            def __init__(self):
+                self.sock = object()
+                self.link_join_requested = True
+                self.link_waiting = False
+                self.link_session_id = "cable-session"
+                self.link_type = 0x2233
+                self.link_slot = 0
+                self.link_player_count = 2
+                self.link_frames = [{
+                    "type": "link_frame", "sessionId": "cable-session",
+                    "seq": 1, "playerCount": 2,
+                    "commands": [[0] * 8, [0] * 8],
+                }]
+                self.link_failed = False
+                self.link_generation = None
+
+        base = 0x02020000
+        gdb = FakeGDB(base)
+        world = FakeWorld()
+        process_link_mailbox(gdb, base, world)
+
+        self.assertEqual(world.link_rx_total_frames, 1)
+        self.assertEqual(world.link_rx_frames, 0)
+        self.assertEqual(world.link_rx_idle_frames, 1)
+        self.assertEqual(struct.unpack_from("<I", gdb.data, 28)[0], 0)
+        self.assertEqual(world.link_frames, [])
 
     def test_gdb_remote_memory_write_round_trip(self):
         listener = socket.socket()

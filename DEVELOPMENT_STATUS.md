@@ -85,10 +85,11 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 - Added an explicit native-link-open check so the overworld netplay updater
   pauses as soon as FireRed opens a cable session, rather than waiting until
   `gFieldLinkPlayerCount` becomes nonzero.
-- The desktop bridge now reports sent/received Cable Club frame counts and queue
-  depth every two seconds after matchmaking succeeds. This will show whether a
-  freeze occurs before frame transmission, during server relay, or after frames
-  reach the emulator.
+- The desktop bridge now reports sent/received Cable Club frame counts, separates
+  idle frames intentionally skipped by the ROM adapter, and reports native
+  command counts per player slot (`LINK_TYPE`, `BLOCK_INIT`, `BLOCK_CONT`, etc.).
+  This will identify whether the battle freeze occurs before the FireRed player
+  data exchange, during its block transfer, or after command delivery.
 - These are source-level fixes. The new ROM build and two-instance regression
   tests are still required; live battles and trades remain unverified.
 
