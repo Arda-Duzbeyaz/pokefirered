@@ -272,6 +272,7 @@ static void UpdateRemotePlayerSprites(void)
 bool8 Netplay_LinkCanStart(void)
 {
     return gNetplayLinkMailbox.magic == NETPLAY_LINK_MAILBOX_MAGIC
+        && gNetplayLinkMailbox.version == NETPLAY_LINK_MAILBOX_VERSION
         && sNetplayBridgeAlive
         && (gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_CONNECTED);
 }
@@ -325,6 +326,7 @@ void Netplay_LinkEnd(void)
 bool8 Netplay_LinkGetSession(u8 *localId, u8 *playerCount)
 {
     if (gNetplayLinkMailbox.magic != NETPLAY_LINK_MAILBOX_MAGIC
+        || gNetplayLinkMailbox.version != NETPLAY_LINK_MAILBOX_VERSION
         || !(gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_SESSION_READY))
         return FALSE;
 
@@ -382,7 +384,9 @@ u32 Netplay_LinkGetRxPending(void)
 void Netplay_Update(void)
 {
     if (!sNetplayInitialized || gNetplayMailbox.magic != NETPLAY_MAILBOX_MAGIC
-        || gNetplayLinkMailbox.magic != NETPLAY_LINK_MAILBOX_MAGIC)
+        || gNetplayMailbox.version != NETPLAY_MAILBOX_VERSION
+        || gNetplayLinkMailbox.magic != NETPLAY_LINK_MAILBOX_MAGIC
+        || gNetplayLinkMailbox.version != NETPLAY_LINK_MAILBOX_VERSION)
         Netplay_Init();
 
     UpdateBridgeLiveness();

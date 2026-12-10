@@ -74,6 +74,10 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   also requires a ROM-published READY bit before it can advertise a trainer,
   so a stale active mailbox from a save-state cannot start the server session
   before the current local sprite has been recreated.
+- Bumped the presence mailbox protocol to version 3 and the link mailbox to
+  version 4. Old emulator save-states now trigger a clean netplay reset, while
+  an old desktop bridge cannot accidentally join using the previous heartbeat
+  protocol. EWRAM structure sizes and addresses remain unchanged.
 - Remote trainer object events now carry a dedicated local-ID marker, allowing
   cleanup even if FireRed has already cleared the native link-player slot array.
   Legacy linked-trainer sprites are also cleaned safely when no native link

@@ -34,6 +34,10 @@ lockstep or own game progression.
   trainer to the server. The ROM clears stale local presence until its current
   trainer sprite exists, hides stale remote avatars when the heartbeat stops,
   and waits for a short map-start grace period before creating remote sprites.
+- Presence and link mailbox protocol versions are bumped when these runtime
+  semantics change. Loading a save-state from the previous build therefore
+  forces a clean mailbox/trainer-tracking reset, and an older bridge is rejected
+  rather than silently running with incompatible heartbeat behaviour.
 - Overworld avatar updates pause while FireRed's native link session is open,
   so the online layer cannot compete with the native link system for its shared
   player-object slots.
