@@ -11,7 +11,7 @@ is not a compiled ROM or playable Windows application.
 2. Extract this ZIP into the repository root, preserving the `.github/`,
    `include/`, `src/`, and `netplay/` folders, and allow it to replace the two
    modified files (`include/overworld.h` and `src/overworld.c`).
-3. Run the host-side checks with `python3 -m unittest discover -s netplay -v` (22 tests).
+3. Run the host-side checks with `python3 -m unittest discover -s netplay -v`.
 4. The server releases idle clients after 30 seconds without traffic; the desktop bridge sends a heartbeat every five seconds.
 5. Optionally run `./netplay/arm_smoke.sh` on a machine with Clang, LLD, and `nm` to cross-compile both modified C files for ARM7TDMI and verify the mailbox section layout.
 6. Build locally using the toolchain described in `INSTALL.md`, with
@@ -42,14 +42,16 @@ is not a compiled ROM or playable Windows application.
 
 ## Current limitations
 
-The expanded four-player ROM with mailbox protocol v2 has been built successfully
-by GitHub Actions. The user confirmed that the previous two-remote-trainer build
-boots in mGBA; the expanded build still needs a launch check and live multi-instance
-presence test. Both modified C files do cross-compile to ARM7TDMI EABI
-objects with Clang, and a targeted LLD smoke link verifies the 64-byte mailbox
-at `0x0201C000`; these checks do not replace the full devkitARM ROM build and
-live emulator test. Battles, trading, Pokémon
-ownership synchronization, shared story state, and public-internet security
-are not implemented. The GDB bridge is a temporary development adapter; the
-intended finished product is a standalone Windows application with mGBA
-embedded.
+The user has confirmed that two independent mGBA instances on one PC connect
+to the same local world server and both trainers appear. The
+`multiplayer/phase-2-link-sessions` branch adds an experimental native Cable
+Club transport: a separate EWRAM link mailbox, a ROM-side adapter around
+FireRed's existing link command queues, server-side matching by native link
+type, and ordered full-frame relay for two-player and four-player sessions.
+These changes still require the full ARM ROM build, linker-map verification,
+and live Cable Club battle/trade tests. A working presence test and passing
+host tests do not establish that native battles or trades are complete.
+Pokémon ownership synchronization, shared story state, and public-internet
+security remain outside the current implementation. The GDB bridge is a
+temporary development adapter; the intended finished product is a standalone
+Windows application with mGBA embedded.
