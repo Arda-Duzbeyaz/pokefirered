@@ -134,14 +134,8 @@ jobs:
             echo "Multiplayer source is not integrated yet; skipping host tests."
           fi
 
-      - name: Check modified FireRed C files
-        run: |
-          if [ -f src/netplay.c ]; then
-            gcc -std=gnu89 -fsyntax-only -iquote include src/netplay.c
-            gcc -std=gnu89 -fsyntax-only -iquote include src/overworld.c
-          else
-            echo "Multiplayer C overlay is not integrated yet; skipping syntax checks."
-          fi
+      - name: Build modern FireRed ROM
+        run: make -j2 firered_modern
 
       - name: Cross-compile multiplayer integration for ARM7TDMI
         run: |
@@ -150,9 +144,6 @@ jobs:
           else
             echo "Multiplayer ARM smoke test is not integrated yet; skipping."
           fi
-
-      - name: Build modern FireRed ROM
-        run: make -j2 firered_modern
 
       - name: Verify ROM and multiplayer mailbox
         run: |
