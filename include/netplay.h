@@ -5,12 +5,12 @@
 
 #define NETPLAY_MAILBOX_MAGIC 0x4B4E544F
 #define NETPLAY_MAILBOX_VERSION 1
-#define NETPLAY_REMOTE_PLAYER_COUNT 2
+#define NETPLAY_REMOTE_PLAYER_COUNT 3
 
 /*
  * This structure is shared with the desktop bridge through the mGBA GDB
  * memory interface. Keep its field order and size stable: the bridge decodes
- * the mailbox as a packed little-endian 52-byte record.
+ * the mailbox as a packed little-endian 64-byte record.
  */
 struct NetplayPlayerState
 {
