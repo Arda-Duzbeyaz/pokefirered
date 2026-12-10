@@ -23,28 +23,29 @@ is not a compiled ROM or playable Windows application.
 
 ## What's included
 
-- A fixed-layout 52-byte EWRAM mailbox in `include/netplay.h` and
+- A fixed-layout 64-byte EWRAM mailbox in `include/netplay.h` and
   `src/netplay.c`.
-- An overworld callback that publishes local trainer position and updates two
+- An overworld callback that publishes local trainer position and updates three
   remote trainers. Netplay pauses while FireRed's native link-player slots are
   occupied, and remote avatars are recreated cleanly after map transitions.
 - Reuse of FireRed's existing linked-player avatar graphics and a 16-frame
   movement animation. Movement direction is inferred from the tile delta, so
   turning while walking does not cause a visual teleport.
-- A three-player TCP presence server with SQLite-backed identity/location
+- A four-player TCP presence server with SQLite-backed identity/location
   persistence, heartbeat-based last-seen updates, and stale-connection cleanup.
 - A development bridge that uses mGBA's local GDB server to read/write the
   mailbox, plus host-side tests. Coalesced server messages are retained and
   consumed after the welcome handshake.
 - A GitHub Actions workflow to run tests and produce a development ROM build.
-- Twenty-two host-side server, bridge, and mailbox tests, including a three-client end-to-end mailbox simulation and stale resume-token recovery.
+- Twenty-two host-side server, bridge, and mailbox tests, including a four-client end-to-end mailbox simulation and stale resume-token recovery.
 - Ignore rules for local SQLite world data and trainer resume-token files.
 
 ## Current limitations
 
-The complete ROM has not yet been built or run in mGBA with these modifications
-in this environment. Both modified C files do cross-compile to ARM7TDMI EABI
-objects with Clang, and a targeted LLD smoke link verifies the 52-byte mailbox
+The complete ROM has been built successfully by GitHub Actions, and the user
+has confirmed that the ROM starts and runs in mGBA. A live multi-instance
+presence test is still required. Both modified C files do cross-compile to ARM7TDMI EABI
+objects with Clang, and a targeted LLD smoke link verifies the 64-byte mailbox
 at `0x0201C000`; these checks do not replace the full devkitARM ROM build and
 live emulator test. Battles, trading, Pokémon
 ownership synchronization, shared story state, and public-internet security
