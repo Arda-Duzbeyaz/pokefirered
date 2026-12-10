@@ -441,6 +441,11 @@ void CloseLink(void)
     sNetplayLinkMode = FALSE;
 }
 
+bool8 IsLinkOpen(void)
+{
+    return sLinkOpen;
+}
+
 static void TestBlockTransfer(u8 unused0, u8 unused1, u8 unused2)
 {
     u8 i;

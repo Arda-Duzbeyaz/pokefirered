@@ -249,6 +249,7 @@ extern u16 gLinkPartnersHeldKeys[6];
 void Task_DestroySelf(u8);
 void OpenLink(void);
 void CloseLink(void);
+bool8 IsLinkOpen(void);
 u16 LinkMain2(const u16 *);
 void ClearLinkCallback(void);
 void ClearLinkCallback_2(void);

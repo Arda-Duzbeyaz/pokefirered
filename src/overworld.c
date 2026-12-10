@@ -59,6 +59,9 @@
 #define PLAYER_LINK_STATE_BUSY 0x81
 #define PLAYER_LINK_STATE_READY 0x82
 #define PLAYER_LINK_STATE_EXITING_ROOM 0x83
+#define NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE 0xF0
+
+static void SpriteCB_LinkPlayer(struct Sprite *);
 
 enum LinkFacing
 {
@@ -1461,7 +1464,7 @@ void CB1_Overworld(void)
         {
             DoCB1_Overworld(gMain.newKeys, gMain.heldKeys);
             /* The native link/Union Room system owns these avatar slots. */
-            if (gFieldLinkPlayerCount == 0)
+            if (gFieldLinkPlayerCount == 0 && !IsLinkOpen())
                 Netplay_Update();
         }
     }
@@ -2611,7 +2614,7 @@ static void CB1_UpdateLinkState(void)
     /* This callback remains installed while FireRed is in Cable Club/link mode.
      * Keep the online overworld layer alive while no native link partners are
      * active, including while a player waits for a Cable Club partner. */
-    if (gMain.callback2 == CB2_Overworld && gFieldLinkPlayerCount == 0)
+    if (gMain.callback2 == CB2_Overworld && gFieldLinkPlayerCount == 0 && !IsLinkOpen())
         Netplay_Update();
 }
 
@@ -3365,6 +3368,11 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
 
     linkPlayerObjEvent = &gLinkPlayerObjectEvents[remotePlayerId];
 
+    /* If native link teardown cleared the slot first, remove its separately
+     * tracked/marked object before allocating another remote trainer. */
+    if (!linkPlayerObjEvent->active)
+        Overworld_RemoveNetplayTrainer(remotePlayerId);
+
     /* A trainer can be on a different map when the local player warps. */
     if (linkPlayerObjEvent->active)
     {
@@ -3384,6 +3392,7 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
             }
             else
             {
+                objEvent->localId = NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId;
                 sNetplayTrainerObjectEventIds[remotePlayerId] = objEventId;
                 if (gSaveBlock1Ptr != NULL
                     && (objEvent->mapGroup != gSaveBlock1Ptr->location.mapGroup
@@ -3402,7 +3411,10 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
             return FALSE;
         SpawnLinkPlayerObjectEvent(remotePlayerId, x, y, gender);
         if (linkPlayerObjEvent->active)
+        {
             sNetplayTrainerObjectEventIds[remotePlayerId] = linkPlayerObjEvent->objEventId;
+            gObjectEvents[linkPlayerObjEvent->objEventId].localId = NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId;
+        }
         CreateLinkPlayerSprite(remotePlayerId, VERSION_FIRE_RED);
         if (!linkPlayerObjEvent->active)
             return FALSE;
@@ -3415,6 +3427,7 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
     if (!objEvent->active)
         return FALSE;
 
+    objEvent->localId = NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId;
     linkGender(objEvent) = gender;
     if (objEvent->spriteId == MAX_SPRITES)
     {
@@ -3495,51 +3508,75 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
 
 void Overworld_RemoveNetplayTrainer(u8 remotePlayerId)
 {
-    u8 objEventId;
+    u8 objEventId = OBJECT_EVENTS_COUNT;
+    u8 i;
     struct ObjectEvent *objEvent;
     struct LinkPlayerObjectEvent *linkPlayerObjEvent;
+    bool8 slotOwnsObject;
 
-    if (remotePlayerId >= NETPLAY_REMOTE_PLAYER_COUNT || !sNetplayTrainerTrackingInitialized)
+    if (remotePlayerId >= NETPLAY_REMOTE_PLAYER_COUNT)
         return;
 
     linkPlayerObjEvent = &gLinkPlayerObjectEvents[remotePlayerId];
-    objEventId = sNetplayTrainerObjectEventIds[remotePlayerId];
+    if (sNetplayTrainerTrackingInitialized)
+        objEventId = sNetplayTrainerObjectEventIds[remotePlayerId];
 
-    /* EWRAM is NOLOAD and is cleared at boot: C static initializers do not
-     * seed this tracking array. Never deactivate an object unless the
-     * matching remote link slot actively owns it. This also protects the
-     * local trainer (normally object event 0) from a zero-filled stale ID. */
-    if (objEventId >= OBJECT_EVENTS_COUNT
-        || !linkPlayerObjEvent->active
-        || linkPlayerObjEvent->objEventId != objEventId
-        || objEventId == gPlayerAvatar.objectEventId)
+    if (objEventId < OBJECT_EVENTS_COUNT && objEventId != gPlayerAvatar.objectEventId)
     {
-        sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
-        return;
+        objEvent = &gObjectEvents[objEventId];
+        slotOwnsObject = linkPlayerObjEvent->active && linkPlayerObjEvent->objEventId == objEventId;
+
+        /* The marker survives native link-slot clearing. The callback fallback
+         * also cleans legacy save-states created before the marker was added,
+         * but never while a native link session owns these shared slots. */
+        if (objEvent->active
+            && (objEvent->localId == NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId
+                || (slotOwnsObject && !IsLinkOpen() && gFieldLinkPlayerCount == 0)
+                || (objEvent->spriteId < MAX_SPRITES
+                    && gSprites[objEvent->spriteId].callback == SpriteCB_LinkPlayer
+                    && !IsLinkOpen() && gFieldLinkPlayerCount == 0)))
+        {
+            if (objEvent->spriteId < MAX_SPRITES)
+                DestroySprite(&gSprites[objEvent->spriteId]);
+            objEvent->active = FALSE;
+            objEvent->spriteId = MAX_SPRITES;
+            if (slotOwnsObject)
+                ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
+            if (sNetplayTrainerTrackingInitialized)
+                sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
+            return;
+        }
     }
 
-    objEvent = &gObjectEvents[objEventId];
-    if (objEvent->active && objEvent->spriteId < MAX_SPRITES)
-        DestroySprite(&gSprites[objEvent->spriteId]);
+    /* If the saved tracking ID was lost or stale, the per-player localId marker
+     * is still sufficient to find and safely remove only our own remote sprite. */
+    for (i = 0; i < OBJECT_EVENTS_COUNT; i++)
+    {
+        objEvent = &gObjectEvents[i];
+        if (i != gPlayerAvatar.objectEventId && objEvent->active
+            && objEvent->localId == NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId)
+        {
+            if (objEvent->spriteId < MAX_SPRITES)
+                DestroySprite(&gSprites[objEvent->spriteId]);
+            objEvent->active = FALSE;
+            objEvent->spriteId = MAX_SPRITES;
+            if (linkPlayerObjEvent->active && linkPlayerObjEvent->objEventId == i)
+                ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
+        }
+    }
 
-    objEvent->active = FALSE;
-    objEvent->spriteId = MAX_SPRITES;
-    ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
-    sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
+    if (sNetplayTrainerTrackingInitialized)
+        sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
 }
 
 void Overworld_ResetNetplayTrainerTracking(void)
 {
     u8 i;
 
-    /* Only remove prior remote objects after this tracking table has itself
-     * been initialised. On a cold boot the EWRAM slots are all zero, and
-     * native link cleanup may run before the first Netplay_Init call. */
-    if (sNetplayTrainerTrackingInitialized)
-    {
-        for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
-            Overworld_RemoveNetplayTrainer(i);
-    }
+    /* Removal is safe before tracking initialisation: the helper only scans
+     * for our explicit marker until the EWRAM tracking table is valid. */
+    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+        Overworld_RemoveNetplayTrainer(i);
 
     /* EWRAM is NOLOAD, so explicitly initialise every tracking slot. */
     for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
@@ -3551,12 +3588,12 @@ bool8 Overworld_IsNetplayTrainerObjectEvent(u8 objectEventId)
 {
     u8 i;
 
-    if (!sNetplayTrainerTrackingInitialized)
+    if (objectEventId >= OBJECT_EVENTS_COUNT || !gObjectEvents[objectEventId].active)
         return FALSE;
 
     for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
     {
-        if (sNetplayTrainerObjectEventIds[i] == objectEventId)
+        if (gObjectEvents[objectEventId].localId == NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + i)
             return TRUE;
     }
     return FALSE;

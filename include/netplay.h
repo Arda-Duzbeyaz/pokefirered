@@ -46,6 +46,7 @@ struct NetplayMailbox
 #define NETPLAY_LINK_BRIDGE_WAITING (1 << 1)
 #define NETPLAY_LINK_BRIDGE_SESSION_READY (1 << 2)
 #define NETPLAY_LINK_BRIDGE_SESSION_FAILED (1 << 3)
+#define NETPLAY_LINK_BRIDGE_HEARTBEAT (1 << 4)
 
 struct NetplayLinkTxPacket
 {

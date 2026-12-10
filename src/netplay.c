@@ -16,6 +16,17 @@ static u32 sLastRemoteSequence;
 static struct NetplayPlayerState sLastPublishedState;
 static struct NetplayPlayerState sRemotePlayers[NETPLAY_REMOTE_PLAYER_COUNT];
 
+#define NETPLAY_BRIDGE_HEARTBEAT_TIMEOUT_FRAMES 120
+#define NETPLAY_AVATAR_SPAWN_DELAY_FRAMES 60
+static bool8 sNetplayBridgeHeartbeatSeen;
+static bool8 sNetplayBridgeHeartbeatValue;
+static bool8 sNetplayBridgeAlive;
+static u16 sNetplayBridgeHeartbeatAge;
+static u8 sNetplayAvatarSpawnDelay;
+static bool8 sNetplayMapKnown;
+static u8 sNetplayLastMapGroup;
+static u8 sNetplayLastMapNum;
+
 static void CopyPlayerState(
     volatile const struct NetplayPlayerState *source,
     struct NetplayPlayerState *destination)
@@ -67,6 +78,14 @@ void Netplay_Init(void)
     }
     memset(&sLastPublishedState, 0, sizeof(sLastPublishedState));
     sLastRemoteSequence = 0;
+    sNetplayBridgeHeartbeatSeen = FALSE;
+    sNetplayBridgeHeartbeatValue = FALSE;
+    sNetplayBridgeAlive = FALSE;
+    sNetplayBridgeHeartbeatAge = 0;
+    sNetplayAvatarSpawnDelay = NETPLAY_AVATAR_SPAWN_DELAY_FRAMES;
+    sNetplayMapKnown = FALSE;
+    sNetplayLastMapGroup = 0;
+    sNetplayLastMapNum = 0;
 
     gNetplayLinkMailbox.magic = 0;
     gNetplayLinkMailbox.version = NETPLAY_LINK_MAILBOX_VERSION;
@@ -104,7 +123,7 @@ static void PublishLocalPlayerState(void)
         return;
 
     playerObject = &gObjectEvents[gPlayerAvatar.objectEventId];
-    if (!playerObject->active)
+    if (!playerObject->active || playerObject->spriteId >= MAX_SPRITES)
         return;
 
     mapGroup = gSaveBlock1Ptr->location.mapGroup;
@@ -158,13 +177,69 @@ static void ReadRemotePlayerStates(void)
     sLastRemoteSequence = sequenceAfter;
 }
 
+static void UpdateBridgeLiveness(void)
+{
+    u32 bridgeFlags = gNetplayLinkMailbox.bridgeFlags;
+    bool8 heartbeatValue = (bridgeFlags & NETPLAY_LINK_BRIDGE_HEARTBEAT) != 0;
+
+    if (!(bridgeFlags & NETPLAY_LINK_BRIDGE_CONNECTED))
+    {
+        sNetplayBridgeHeartbeatSeen = FALSE;
+        sNetplayBridgeAlive = FALSE;
+        sNetplayBridgeHeartbeatAge = 0;
+        sNetplayAvatarSpawnDelay = NETPLAY_AVATAR_SPAWN_DELAY_FRAMES;
+        return;
+    }
+
+    /* Do not trust a CONNECTED bit restored from an old emulator save-state.
+     * Require a heartbeat transition from the live desktop bridge. */
+    if (!sNetplayBridgeHeartbeatSeen)
+    {
+        sNetplayBridgeHeartbeatSeen = TRUE;
+        sNetplayBridgeHeartbeatValue = heartbeatValue;
+        sNetplayBridgeHeartbeatAge = 0;
+        sNetplayBridgeAlive = FALSE;
+        sNetplayAvatarSpawnDelay = NETPLAY_AVATAR_SPAWN_DELAY_FRAMES;
+        return;
+    }
+
+    if (heartbeatValue != sNetplayBridgeHeartbeatValue)
+    {
+        sNetplayBridgeHeartbeatValue = heartbeatValue;
+        sNetplayBridgeHeartbeatAge = 0;
+        if (!sNetplayBridgeAlive)
+        {
+            sNetplayBridgeAlive = TRUE;
+            sNetplayAvatarSpawnDelay = NETPLAY_AVATAR_SPAWN_DELAY_FRAMES;
+        }
+    }
+    else if (sNetplayBridgeHeartbeatAge < NETPLAY_BRIDGE_HEARTBEAT_TIMEOUT_FRAMES)
+    {
+        sNetplayBridgeHeartbeatAge++;
+    }
+
+    if (sNetplayBridgeHeartbeatAge >= NETPLAY_BRIDGE_HEARTBEAT_TIMEOUT_FRAMES)
+    {
+        sNetplayBridgeAlive = FALSE;
+        sNetplayAvatarSpawnDelay = NETPLAY_AVATAR_SPAWN_DELAY_FRAMES;
+    }
+}
+
 static void UpdateRemotePlayerSprites(void)
 {
     u8 i;
     u8 localMapGroup, localMapNum;
 
-    if (gSaveBlock1Ptr == NULL)
+    if (!sNetplayBridgeAlive || sNetplayAvatarSpawnDelay != 0
+        || gSaveBlock1Ptr == NULL
+        || gPlayerAvatar.objectEventId >= OBJECT_EVENTS_COUNT
+        || !gObjectEvents[gPlayerAvatar.objectEventId].active
+        || gObjectEvents[gPlayerAvatar.objectEventId].spriteId >= MAX_SPRITES)
+    {
+        for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+            Overworld_RemoveNetplayTrainer(i);
         return;
+    }
 
     localMapGroup = (u8)gSaveBlock1Ptr->location.mapGroup;
     localMapNum = (u8)gSaveBlock1Ptr->location.mapNum;
@@ -190,6 +265,8 @@ static void UpdateRemotePlayerSprites(void)
 bool8 Netplay_LinkCanStart(void)
 {
     return gNetplayLinkMailbox.magic == NETPLAY_LINK_MAILBOX_MAGIC
+        && sNetplayBridgeAlive
+        && sNetplayAvatarSpawnDelay == 0
         && (gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_CONNECTED);
 }
 
@@ -298,8 +375,27 @@ u32 Netplay_LinkGetRxPending(void)
 
 void Netplay_Update(void)
 {
-    if (!sNetplayInitialized || gNetplayMailbox.magic != NETPLAY_MAILBOX_MAGIC)
+    if (!sNetplayInitialized || gNetplayMailbox.magic != NETPLAY_MAILBOX_MAGIC
+        || gNetplayLinkMailbox.magic != NETPLAY_LINK_MAILBOX_MAGIC)
         Netplay_Init();
+
+    UpdateBridgeLiveness();
+    if (sNetplayBridgeAlive && sNetplayAvatarSpawnDelay > 0)
+        sNetplayAvatarSpawnDelay--;
+
+    if (gSaveBlock1Ptr != NULL)
+    {
+        u8 mapGroup = (u8)gSaveBlock1Ptr->location.mapGroup;
+        u8 mapNum = (u8)gSaveBlock1Ptr->location.mapNum;
+        if (!sNetplayMapKnown || mapGroup != sNetplayLastMapGroup || mapNum != sNetplayLastMapNum)
+        {
+            sNetplayMapKnown = TRUE;
+            sNetplayLastMapGroup = mapGroup;
+            sNetplayLastMapNum = mapNum;
+            if (sNetplayBridgeAlive)
+                sNetplayAvatarSpawnDelay = NETPLAY_AVATAR_SPAWN_DELAY_FRAMES;
+        }
+    }
 
     PublishLocalPlayerState();
     ReadRemotePlayerStates();

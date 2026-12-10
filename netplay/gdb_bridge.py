@@ -36,6 +36,7 @@ LINK_BRIDGE_CONNECTED = 1 << 0
 LINK_BRIDGE_WAITING = 1 << 1
 LINK_BRIDGE_SESSION_READY = 1 << 2
 LINK_BRIDGE_SESSION_FAILED = 1 << 3
+LINK_BRIDGE_HEARTBEAT = 1 << 4
 LINK_MAILBOX_HEADER = struct.Struct("<IHHIIHBBIIIII")
 LINK_TX_PACKET = struct.Struct("<8H")
 LINK_RX_PACKET = struct.Struct("<32H")
@@ -206,6 +207,11 @@ class WorldConnection:
         self.link_frames: list[dict[str, Any]] = []
         self.link_failed = False
         self.link_generation: int | None = None
+        self.link_tx_frames = 0
+        self.link_rx_frames = 0
+        self.link_tx_pending = 0
+        self.link_rx_pending = 0
+        self.link_last_diag = 0.0
 
     def connect(self) -> None:
         identity: dict[str, Any] = {}
@@ -341,6 +347,11 @@ class WorldConnection:
             self.link_player_count = int(message["playerCount"])
             self.link_frames.clear()
             self.link_failed = False
+            self.link_tx_frames = 0
+            self.link_rx_frames = 0
+            self.link_tx_pending = 0
+            self.link_rx_pending = 0
+            self.link_last_diag = time.monotonic()
             print(
                 f"Cable Club session ready: slot {self.link_slot + 1}/"
                 f"{self.link_player_count}, link type 0x{self.link_type:04X}."
@@ -517,6 +528,9 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
     # The bridge is the sole writer of bridgeFlags and the player assignment.
     if not bridge_flags & LINK_BRIDGE_CONNECTED:
         bridge_flags |= LINK_BRIDGE_CONNECTED
+    # Toggle on every successful bridge poll. A restored CONNECTED bit alone
+    # is not proof that the desktop bridge is still alive.
+    bridge_flags ^= LINK_BRIDGE_HEARTBEAT
 
     if not game_flags & LINK_GAME_JOIN_REQUESTED:
         if world.link_join_requested or world.link_session_id is not None:
@@ -568,6 +582,7 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
             # Every successfully published TX ring entry is one consecutive
             # FireRed frame; the ring read counter therefore supplies its seq.
             world.send_link_frame(world.link_session_id, tx_read + 1, list(words))
+            world.link_tx_frames = getattr(world, "link_tx_frames", 0) + 1
             tx_read += 1
             gdb.write_memory(mailbox_address + 24, struct.pack("<I", tx_read))
 
@@ -611,6 +626,10 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
         gdb.write_memory(mailbox_address + 28, struct.pack("<I", rx_write))
         # Only dequeue the network frame after the EWRAM ring accepted it.
         world.link_frames.pop(0)
+        world.link_rx_frames = getattr(world, "link_rx_frames", 0) + 1
+
+    world.link_tx_pending = max(0, tx_write - tx_read)
+    world.link_rx_pending = max(0, rx_write - rx_read)
 
 
 def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[int, ...]]:
@@ -767,6 +786,16 @@ def run(args: argparse.Namespace) -> None:
                     last_remote_publish = now
 
                 process_link_mailbox(gdb, link_mailbox_address, world)
+                if world.link_session_id is not None and now - world.link_last_diag >= 2.0:
+                    print(
+                        "Cable Club traffic: "
+                        f"sent={world.link_tx_frames} frames "
+                        f"(pending {world.link_tx_pending}), "
+                        f"received={world.link_rx_frames} frames "
+                        f"(pending {world.link_rx_pending}), "
+                        f"server_queue={len(world.link_frames)}."
+                    )
+                    world.link_last_diag = now
                 time.sleep(max(0.01, args.poll_interval))
             except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
                 print(f"World/GDB bridge issue: {error}", file=sys.stderr)

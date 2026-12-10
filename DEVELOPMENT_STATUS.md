@@ -65,6 +65,26 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 - This is a source-level root-cause fix; the new ROM build and standalone
   plus two-instance gameplay regression checks are pending.
 
+## Startup and native-link hardening in progress
+
+- Added a bridge heartbeat bit without changing either EWRAM mailbox layout.
+  The ROM now requires a fresh heartbeat transition, a ready local trainer
+  sprite and a short map warm-up before showing remote avatars; stale remote
+  avatars are removed when the bridge is absent or stops polling.
+- Remote trainer object events now carry a dedicated local-ID marker, allowing
+  cleanup even if FireRed has already cleared the native link-player slot array.
+  Legacy linked-trainer sprites are also cleaned safely when no native link
+  session owns those slots.
+- Added an explicit native-link-open check so the overworld netplay updater
+  pauses as soon as FireRed opens a cable session, rather than waiting until
+  `gFieldLinkPlayerCount` becomes nonzero.
+- The desktop bridge now reports sent/received Cable Club frame counts and queue
+  depth every two seconds after matchmaking succeeds. This will show whether a
+  freeze occurs before frame transmission, during server relay, or after frames
+  reach the emulator.
+- These are source-level fixes. The new ROM build and two-instance regression
+  tests are still required; live battles and trades remain unverified.
+
 ## Next gates
 
 1. Run unified CI and compile the updated ROM.

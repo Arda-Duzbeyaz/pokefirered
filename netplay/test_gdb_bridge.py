@@ -12,7 +12,7 @@ from gdb_bridge import (
     LINK_MAILBOX_HEADER, LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
     LINK_QUEUE_CAPACITY, LINK_TX_OFFSET, LINK_RX_OFFSET, LINK_TX_PACKET, LINK_RX_PACKET,
     LINK_GAME_JOIN_REQUESTED, LINK_BRIDGE_CONNECTED, LINK_BRIDGE_WAITING,
-    LINK_BRIDGE_SESSION_READY, LINK_BRIDGE_SESSION_FAILED,
+    LINK_BRIDGE_SESSION_READY, LINK_BRIDGE_SESSION_FAILED, LINK_BRIDGE_HEARTBEAT,
     MailboxNotReady,
     PLAYER_STATE, GDBRemote, assign_remote_slots, checksum, encode_packet,
     encode_player, local_snapshot_changed, parse_map_symbol, player_hash, publish_remote_states,
@@ -313,10 +313,18 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(world.requested, [0x2233])
         bridge_flags = struct.unpack_from("<I", gdb.data, 12)[0]
         self.assertEqual(
-            bridge_flags,
+            bridge_flags & ~LINK_BRIDGE_HEARTBEAT,
             LINK_BRIDGE_CONNECTED | LINK_BRIDGE_WAITING,
         )
         self.assertEqual(gdb.data[18:20], b"\xFF\x00")
+        first_heartbeat = bridge_flags & LINK_BRIDGE_HEARTBEAT
+        process_link_mailbox(gdb, base, world)
+        second_flags = struct.unpack_from("<I", gdb.data, 12)[0]
+        self.assertNotEqual(first_heartbeat, second_flags & LINK_BRIDGE_HEARTBEAT)
+        self.assertEqual(
+            second_flags & ~LINK_BRIDGE_HEARTBEAT,
+            LINK_BRIDGE_CONNECTED | LINK_BRIDGE_WAITING,
+        )
 
     def test_new_rom_session_generation_replaces_old_server_session(self):
         class FakeGDB:
@@ -378,7 +386,7 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(world.requested, [0x2244])
         bridge_flags = struct.unpack_from("<I", gdb.data, 12)[0]
         self.assertEqual(
-            bridge_flags,
+            bridge_flags & ~LINK_BRIDGE_HEARTBEAT,
             LINK_BRIDGE_CONNECTED | LINK_BRIDGE_WAITING,
         )
 
@@ -421,7 +429,7 @@ class GDBBridgeTests(unittest.TestCase):
         process_link_mailbox(gdb, base, FakeWorld())
         bridge_flags = struct.unpack_from("<I", gdb.data, 12)[0]
         self.assertEqual(
-            bridge_flags,
+            bridge_flags & ~LINK_BRIDGE_HEARTBEAT,
             LINK_BRIDGE_CONNECTED | LINK_BRIDGE_SESSION_FAILED,
         )
 

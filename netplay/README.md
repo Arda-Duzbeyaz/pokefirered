@@ -29,10 +29,20 @@ lockstep or own game progression.
   player-slot-ordered cable frame only after every session participant has
   supplied that sequence. The ROM adapter feeds those frames into FireRed's
   existing link receive queue.
+- The bridge toggles a liveness bit in the link mailbox on every successful
+  poll. The ROM hides stale remote avatars when that heartbeat stops, waits for
+  the local trainer sprite and a short map-start grace period before creating
+  remote sprites, and refuses to start online cable mode from a stale save-state.
+- Overworld avatar updates pause while FireRed's native link session is open,
+  so the online layer cannot compete with the native link system for its shared
+  player-object slots.
 
-The native link transport is experimental. A successful session handshake and
-frame relay are not yet proof that the in-game battle or trade flow is fully
-working; those require live Cable Club tests. If the world connection drops
+The native link transport is experimental. Once a session is ready, the
+bridge prints two-second Cable Club transport counters (frames sent/received
+and queue depth) to help distinguish matchmaking stalls from command-transport
+stalls. A successful session handshake and frame relay are not yet proof that
+the in-game battle or trade flow is fully working; those require live Cable
+Club tests. If the world connection drops
 during a link session, the bridge marks that session failed so FireRed exits
 the link activity cleanly; players must reconnect and re-enter the Cable Club
 rather than resuming a battle mid-stream.
