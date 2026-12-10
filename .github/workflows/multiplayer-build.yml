@@ -197,6 +197,7 @@ jobs:
             rom-checksums.txt
             pokefirered_modern.map
             WINDOWS_QUICK_START.md
+            INSTALL.md
             netplay/server.py
             netplay/gdb_bridge.py
             netplay/start-server.ps1

@@ -20,7 +20,7 @@ import sqlite3
 import ssl
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,7 @@ LINK_TYPE_PLAYER_COUNTS = {
 LINK_COMMAND_WORDS = 8
 LINK_FRAME_WINDOW = 64
 LINK_PROGRESS_TIMEOUT = 8.0
+LINK_SAVE_TIMEOUT = 90.0
 WRITE_TIMEOUT = 5.0
 WORLD_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
@@ -81,6 +82,8 @@ class LinkSession:
     frame_buffers: dict[int, dict[str, list[int]]]
     last_progress_at: float
     next_frame_sequence: int = 1
+    save_deadlines: dict[str, float] = field(default_factory=dict)
+    saving_players: set[str] = field(default_factory=set)
 
 
 class WorldServer:
@@ -174,7 +177,9 @@ class WorldServer:
             await asyncio.sleep(0.25)
             now = time.monotonic()
             for link in tuple(self.link_sessions.values()):
-                if now - link.last_progress_at >= LINK_PROGRESS_TIMEOUT:
+                if now - link.last_progress_at >= LINK_PROGRESS_TIMEOUT and not any(
+                    now < link.save_deadlines[player_id] for player_id in link.saving_players
+                ):
                     await self._end_link_session(link.session_id, "link_progress_timeout")
 
     @staticmethod
@@ -625,6 +630,23 @@ class WorldServer:
             return True
         if message_type == "link_frame":
             await self._handle_link_frame(session, message)
+            return True
+        if message_type == "link_saving":
+            session_id = message.get("sessionId")
+            saving = message.get("saving")
+            if not isinstance(session_id, str) or not isinstance(saving, bool):
+                raise ProtocolError("invalid_link_saving", "sessionId and boolean saving are required")
+            if session_id == session.last_link_session_id:
+                return True
+            link = self.link_sessions.get(session_id)
+            if link is None or link.link_type != 0x1144 or session.player_id not in link.slots:
+                raise ProtocolError("invalid_link_saving", "the save window applies to an active trade animation")
+            if saving and session.player_id not in link.save_deadlines:
+                link.save_deadlines[session.player_id] = time.monotonic() + LINK_SAVE_TIMEOUT
+                link.saving_players.add(session.player_id)
+            elif not saving and session.player_id in link.saving_players:
+                link.saving_players.remove(session.player_id)
+                link.last_progress_at = time.monotonic()
             return True
         if message_type == "link_leave":
             await self._leave_link(session.player_id, "player_left_link")

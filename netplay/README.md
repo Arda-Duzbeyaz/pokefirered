@@ -1,9 +1,8 @@
-# FireRed multiplayer prototype
+# FireRed multiplayer
 
-This is the first online-presence slice for the Arda FireRed fork. Each player
-runs an independent FireRed game and save. A small TCP server relays trainer
-identity and overworld position; it does not run the cartridges in frame
-lockstep or own game progression.
+Each player runs an independent FireRed game and save. A small TCP server
+relays overworld position and the native Cable Club commands. Progress is
+saved locally by each player's game.
 
 ## Current implementation
 
@@ -38,12 +37,9 @@ different map is hidden from the local view, and each player can complete that
 interior independently. If two players happen to be in the same map, their
 avatars can appear together.
 
-The user has confirmed that two independent mGBA instances on one PC can
-connect to the same local world and see both trainers. Movement, longer-session
-reconnect, four-instance play, and Cable Club battle/trade sessions still need
-live validation. Shared Pokémon ownership, shared story flags, shared
-inventory, and authoritative collision handling are not part of the current
-independent-save design.
+Trainer collision uses local tile occupancy and the latest positions from
+the server. Four-instance emulator play and separate-network play remain
+to be verified.
 
 ## Windows quick start
 

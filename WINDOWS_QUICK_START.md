@@ -2,7 +2,7 @@
 
 This is a development test using mGBA 0.10.x. It is not yet the finished
 standalone Windows application. Each player runs their own FireRed game and
-local save; the small server only relays online trainer presence and position.
+local save. The server relays trainer positions and native Cable Club traffic.
 
 ## Prepare the game and bridge
 
@@ -89,14 +89,14 @@ bridge files from this build; do not mix versions.
    starts and finishes correctly.
 7. After that test, repeat with both players choosing **Trade**.
 
-If a bridge says it is waiting, the other player has not yet requested the same
-Cable Club activity. If one player disconnects during a battle or trade, that
-link session is aborted; reconnect to the world and enter the Cable Club again.
-The overworld presence connection is separate and can reconnect.
+If a bridge says it is waiting, check that both players selected the same
+Cable Club activity. If one player disconnects during a battle or trade,
+reconnect to the world and enter the Cable Club again. The overworld
+connection can resume independently.
 
-The link transport is still experimental. If a battle or trade hangs or shows a
-link error, send screenshots of both bridge windows and both game screens.
-Do not use the public internet for this test.
+If a battle or trade hangs or shows a link error, capture both bridge logs
+and game screens. For a playtest across different networks, use the TLS or
+private-network configuration below.
 
 ## Separate computers on the same trusted LAN
 

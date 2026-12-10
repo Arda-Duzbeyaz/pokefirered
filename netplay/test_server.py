@@ -250,6 +250,32 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({player["playerId"] for player in ready["players"]},
                              {lead[2]["playerId"], partner[2]["playerId"]})
 
+    async def test_trade_flash_save_has_a_bounded_transport_pause(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+        await self._join_link_session(first, second, 0x1133)
+        first[1].write(b'{"type":"link_leave"}\n')
+        await first[1].drain()
+        await read_message(first[0])
+        await read_message(second[0])
+        await read_message(first[0])
+        ready, _ = await self._join_link_session(first, second, 0x1144)
+        session_id = ready["sessionId"]
+
+        first[1].write(json.dumps({"type": "link_saving", "sessionId": session_id,
+                                    "saving": True}).encode() + b'\n{"type":"heartbeat"}\n')
+        await first[1].drain()
+        self.assertEqual((await read_message(first[0]))["type"], "pong")
+        link = self.server.link_sessions[session_id]
+        link.last_progress_at = time.monotonic() - 12
+        await asyncio.sleep(.3)
+        self.assertIn(session_id, self.server.link_sessions)
+        link.save_deadlines[first[2]["playerId"]] = time.monotonic() - 1
+        for reader, _, _ in (first, second):
+            event = await read_message(reader)
+            self.assertEqual(event["reason"], "link_progress_timeout")
+
     async def test_link_frame_waits_for_all_players_and_broadcasts_slot_order(self):
         first = await self.connect("ASH")
         second = await self.connect("MISTY")

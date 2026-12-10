@@ -40,10 +40,11 @@ struct NetplayMailbox
 };
 
 #define NETPLAY_LINK_MAILBOX_MAGIC 0x4B4C4E54
-#define NETPLAY_LINK_MAILBOX_VERSION 5
+#define NETPLAY_LINK_MAILBOX_VERSION 6
 #define NETPLAY_LINK_QUEUE_CAPACITY 16
 
 #define NETPLAY_LINK_GAME_JOIN_REQUESTED (1 << 0)
+#define NETPLAY_LINK_GAME_SAVING (1 << 1)
 
 #define NETPLAY_LINK_BRIDGE_CONNECTED (1 << 0)
 #define NETPLAY_LINK_BRIDGE_WAITING (1 << 1)
@@ -95,6 +96,8 @@ void Netplay_Update(void);
 bool8 Netplay_LinkCanStart(void);
 bool8 Netplay_LinkBegin(u16 linkType);
 void Netplay_LinkEnd(void);
+void Netplay_LinkSetSaving(bool8 saving);
+bool8 Netplay_TakeBattleSaveMode(void);
 bool8 Netplay_LinkHasFailed(void);
 bool8 Netplay_LinkGetSession(u8 *localId, u8 *playerCount);
 bool8 Netplay_LinkPushFrame(const u16 *words);

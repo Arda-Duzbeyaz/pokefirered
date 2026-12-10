@@ -298,6 +298,9 @@ static u8 HandleReplaceSector(u16 sectorId, const struct SaveSectorLocation *loc
     u8 *data;
     u16 size;
     u8 status;
+#if MODERN && REVISION < 0xA
+    u8 *signatureByte;
+#endif
 
     sectorNum = gLastWrittenSector + sectorId;
     sectorNum %= NUM_SECTORS_PER_SLOT;
@@ -323,6 +326,14 @@ static u8 HandleReplaceSector(u16 sectorId, const struct SaveSectorLocation *loc
     svc_ReplaceSector(sectorNum, (u8*)gSaveDataBufferPtr);
     SetDamagedSectorBits(DISABLE, sectorNum);
     return SAVE_STATUS_OK;
+#elif MODERN
+    // Leave the commit byte erased until both games finish the link save.
+    // Use the normal sector writer's verification and retries for the rest.
+    signatureByte = (u8 *)gSaveDataBufferPtr + SECTOR_SIGNATURE_OFFSET;
+    *signatureByte = 0xFF;
+    status = TryWriteSector(sectorNum, (u8 *)gSaveDataBufferPtr);
+    *signatureByte = SECTOR_SIGNATURE & 0xFF;
+    return status;
 #else
     // erase old save data
     EraseFlashSector(sectorNum);
@@ -448,6 +459,10 @@ static u8 CopySaveSlotData(u16 sectorId, const struct SaveSectorLocation *locati
     {
         ReadFlashSector(i + sector, gSaveDataBufferPtr);
         id = gSaveDataBufferPtr->id;
+#if MODERN
+        if (id >= NUM_SECTORS_PER_SLOT || gSaveDataBufferPtr->counter != gSaveCounter)
+            continue;
+#endif
         if (id == 0)
             gLastWrittenSector = i;
 
@@ -484,6 +499,12 @@ static u8 GetSaveValidStatus(const struct SaveSectorLocation *locations)
         if (gSaveDataBufferPtr->signature == SECTOR_SIGNATURE)
         {
             signatureValid = TRUE;
+#if MODERN
+            if (gSaveDataBufferPtr->id >= NUM_SECTORS_PER_SLOT
+             || gSaveDataBufferPtr->counter % NUM_SAVE_SLOTS != 0
+             || (validSectors && gSaveDataBufferPtr->counter != slot1saveCounter))
+                continue;
+#endif
             checksum = CalculateChecksum(gSaveDataBufferPtr->data, locations[gSaveDataBufferPtr->id].size);
             if (gSaveDataBufferPtr->checksum == checksum)
             {
@@ -512,6 +533,12 @@ static u8 GetSaveValidStatus(const struct SaveSectorLocation *locations)
         if (gSaveDataBufferPtr->signature == SECTOR_SIGNATURE)
         {
             signatureValid = TRUE;
+#if MODERN
+            if (gSaveDataBufferPtr->id >= NUM_SECTORS_PER_SLOT
+             || gSaveDataBufferPtr->counter % NUM_SAVE_SLOTS != 1
+             || (validSectors && gSaveDataBufferPtr->counter != slot2saveCounter))
+                continue;
+#endif
             checksum = CalculateChecksum(gSaveDataBufferPtr->data, locations[gSaveDataBufferPtr->id].size);
             if (gSaveDataBufferPtr->checksum == checksum)
             {

@@ -5,6 +5,7 @@
 #include "decompress.h"
 #include "trade.h"
 #include "link.h"
+#include "netplay.h"
 #include "link_rfu.h"
 #include "mystery_gift.h"
 #include "graphics.h"
@@ -2607,6 +2608,7 @@ static void CB2_SaveAndEndTrade(void)
         }
         if (gWirelessCommType)
             MysteryGift_TryIncrementStat(CARD_STAT_NUM_TRADES, gLinkPlayers[GetMultiplayerId() ^ 1].trainerId);
+        Netplay_LinkSetSaving(TRUE);
         SetContinueGameWarpStatusToDynamicWarp();
         LinkFullSave_Init();
 #if REVISION >= 0xA
@@ -2682,6 +2684,7 @@ static void CB2_SaveAndEndTrade(void)
         if (IsLinkTaskFinished())
         {
             LinkFullSave_SetLastSectorSignature();
+            Netplay_LinkSetSaving(FALSE);
             svc_FinishSave();
             gMain.state = 5;
         }
@@ -2691,6 +2694,7 @@ static void CB2_SaveAndEndTrade(void)
         if (IsLinkTaskFinished())
         {
             LinkFullSave_SetLastSectorSignature();
+            Netplay_LinkSetSaving(FALSE);
             gMain.state = 5;
         }
         break;

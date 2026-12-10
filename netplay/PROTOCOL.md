@@ -120,7 +120,7 @@ players have accepted.
 ## Native Cable Club link transport (experimental)
 
 The separate ROM link mailbox `gNetplayLinkMailbox` uses magic
-`0x4B4C4E54`, version 5 and a size of 1320 bytes. The header is 40 bytes,
+`0x4B4C4E54`, version 6 and a size of 1320 bytes. The header is 40 bytes,
 followed by 16 transmit packets of eight little-endian u16 words and 16
 receive packets of four players' eight-word commands. Each ring uses
 separate producer/consumer counters. A session generation counter changes
@@ -148,11 +148,13 @@ command to begin player-data exchange. The receiving games stay on the
 lobby screen until that command arrives.
 
 A leave, disconnect, sequence error, or eight seconds without an assembled
-frame ends the cable session. Peers receive `link_end`. The bridge delivers
+frame ends the cable session. During the `0x1144` trade save, the ROM sets
+game flag bit 1 while writing flash. The bridge sends `link_saving` with the
+active `sessionId` and a boolean `saving`. Each participant can request one
+90-second window. Frame order, disconnect handling and presence heartbeats
+continue during the save window. Peers receive `link_end`. The bridge delivers
 queued commands before signalling the end, including native close commands
 already queued by the server. This leaves the overworld session available.
 
-The invitation broker and Cable Club matchmaking are not yet connected:
-accepting an invitation does not open the Cable Club or reserve a peer.
-Do not advertise a working direct battle invitation UI until that
-integration is implemented. Native gameplay remains unverified.
+Play takes place through the native Cable Club menus. The separate invitation
+broker records consent for possible future overworld challenges.

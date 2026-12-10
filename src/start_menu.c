@@ -3,6 +3,7 @@
 #include "scanline_effect.h"
 #include "overworld.h"
 #include "link.h"
+#include "netplay.h"
 #include "pokedex.h"
 #include "item_menu.h"
 #include "party_menu.h"
@@ -924,6 +925,8 @@ static void task50_after_link_battle_save(u8 taskId)
             BeginNormalPaletteFade(PALETTES_ALL, 0, 16, 0, RGB_BLACK);
             if (gWirelessCommType != 0 && InUnionRoom())
                 data[0] = 5;
+            else if (Netplay_TakeBattleSaveMode())
+                data[0] = 7;
             else
                 data[0] = 1;
             break;
@@ -958,6 +961,14 @@ static void task50_after_link_battle_save(u8 taskId)
         case 6:
             if (!FuncIsActiveTask(Task_LinkFullSave))
                 data[0] = 3;
+            break;
+        case 7:
+            // Use the alternating save slots for online battles. The previous
+            // save remains usable if this write is interrupted.
+            SetContinueGameWarpStatusToDynamicWarp();
+            TrySavingData(SAVE_NORMAL);
+            ClearContinueGameWarpStatus2();
+            data[0] = 3;
             break;
         }
     }

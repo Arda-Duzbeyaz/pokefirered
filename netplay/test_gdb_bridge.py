@@ -47,6 +47,20 @@ def read_packet(conn, acknowledge=True):
 
 
 class BridgeWorldConnectionTests(unittest.IsolatedAsyncioTestCase):
+    def test_trade_save_signal_is_sent_only_on_transition(self):
+        client = WorldConnection("127.0.0.1", 8765, "kanto-test", "ASH", 0,
+                                 Path(self.temp_dir.name) / "ash.json")
+        client.link_session_id = "trade"
+        client._send = Mock()
+
+        for saving in (False, True, True, False, False):
+            client.set_link_saving(saving)
+
+        self.assertEqual([call.args[0] for call in client._send.call_args_list], [
+            {"type": "link_saving", "sessionId": "trade", "saving": True},
+            {"type": "link_saving", "sessionId": "trade", "saving": False},
+        ])
+
     def test_connect_preserves_messages_coalesced_with_welcome(self):
         class FakeSocket:
             def __init__(self):

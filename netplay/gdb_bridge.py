@@ -32,7 +32,7 @@ REMOTE_SEQUENCE_OFFSET = 12
 REMOTE_STATES_OFFSET = MAILBOX_HEADER.size + PLAYER_STATE.size
 
 LINK_MAILBOX_MAGIC = 0x4B4C4E54
-LINK_MAILBOX_VERSION = 5
+LINK_MAILBOX_VERSION = 6
 LINK_QUEUE_CAPACITY = 16
 MAX_PENDING_LINK_FRAMES = 64
 # Stay below the server's 64-frame reassembly window when emulators run
@@ -41,6 +41,7 @@ LINK_SEND_WINDOW = 16
 MOVE_INTERVAL = 0.035
 MAX_WORLD_LINE = 4096
 LINK_GAME_JOIN_REQUESTED = 1 << 0
+LINK_GAME_SAVING = 1 << 1
 LINK_BRIDGE_CONNECTED = 1 << 0
 LINK_BRIDGE_WAITING = 1 << 1
 LINK_BRIDGE_SESSION_READY = 1 << 2
@@ -255,6 +256,7 @@ class WorldConnection:
         self.link_frames: list[dict[str, Any]] = []
         self.link_failed = False
         self.link_ending = False
+        self.link_saving = False
         self.link_last_frame = 0
         self.link_tx_cursor = 0
         self.link_rx_cursor = 0
@@ -437,6 +439,7 @@ class WorldConnection:
             self.link_frames.clear()
             self.link_failed = False
             self.link_ending = False
+            self.link_saving = False
             self.link_last_frame = 0
             self.link_tx_cursor = 0
             self.link_rx_cursor = 0
@@ -490,6 +493,11 @@ class WorldConnection:
             "seq": sequence,
             "words": words,
         })
+
+    def set_link_saving(self, saving: bool) -> None:
+        if saving != self.link_saving:
+            self._send({"type": "link_saving", "sessionId": self.link_session_id, "saving": saving})
+            self.link_saving = saving
 
     def leave_link(self) -> None:
         if not self.link_ending and (self.link_join_requested or self.link_session_id is not None):
@@ -694,6 +702,8 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
     # Drain game-produced frames to the world server. TCP preserves order; the
     # server reassembles the same frame sequence from every participant.
     if world.link_session_id is not None and not world.link_ending:
+        if world.link_type == 0x1144:
+            world.set_link_saving(bool(game_flags & LINK_GAME_SAVING))
         tx_limit = min(tx_write, world.link_last_frame + LINK_SEND_WINDOW)
         while tx_read < tx_limit:
             ring_slot = tx_read % LINK_QUEUE_CAPACITY

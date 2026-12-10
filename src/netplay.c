@@ -12,6 +12,7 @@ typedef char NetplayLinkTxPacketSizeMustBe16Bytes[(sizeof(struct NetplayLinkTxPa
 typedef char NetplayLinkRxPacketSizeMustBe64Bytes[(sizeof(struct NetplayLinkRxPacket) == 64) ? 1 : -1];
 
 static bool8 sNetplayInitialized;
+static bool8 sNetplayBattleSave;
 static u32 sLastRemoteSequence;
 static struct NetplayPlayerState sLastPublishedState;
 static struct NetplayPlayerState sRemotePlayers[NETPLAY_REMOTE_PLAYER_COUNT];
@@ -103,6 +104,7 @@ void Netplay_Init(void)
     memset((void *)gNetplayLinkMailbox.rx, 0, sizeof(gNetplayLinkMailbox.rx));
 
     sNetplayInitialized = TRUE;
+    sNetplayBattleSave = FALSE;
 
     /* Publish both signatures last so the desktop bridge never sees a half-init. */
     gNetplayLinkMailbox.magic = NETPLAY_LINK_MAILBOX_MAGIC;
@@ -284,6 +286,7 @@ bool8 Netplay_LinkCanStart(void)
 
 bool8 Netplay_LinkBegin(u16 linkType)
 {
+    sNetplayBattleSave = FALSE;
     if (!Netplay_LinkCanStart())
         return FALSE;
 
@@ -314,6 +317,7 @@ bool8 Netplay_LinkBegin(u16 linkType)
     if (gNetplayLinkMailbox.sessionGeneration == 0)
         gNetplayLinkMailbox.sessionGeneration = 1;
     gNetplayLinkMailbox.gameFlags = NETPLAY_LINK_GAME_JOIN_REQUESTED;
+    sNetplayBattleSave = linkType == LINKTYPE_BATTLE;
     return TRUE;
 }
 
@@ -327,6 +331,24 @@ void Netplay_LinkEnd(void)
     gNetplayLinkMailbox.txReadSequence = 0;
     gNetplayLinkMailbox.rxWriteSequence = 0;
     gNetplayLinkMailbox.rxReadSequence = 0;
+}
+
+void Netplay_LinkSetSaving(bool8 saving)
+{
+    if (!(gNetplayLinkMailbox.gameFlags & NETPLAY_LINK_GAME_JOIN_REQUESTED))
+        return;
+
+    if (saving)
+        gNetplayLinkMailbox.gameFlags |= NETPLAY_LINK_GAME_SAVING;
+    else
+        gNetplayLinkMailbox.gameFlags &= ~NETPLAY_LINK_GAME_SAVING;
+}
+
+bool8 Netplay_TakeBattleSaveMode(void)
+{
+    bool8 fullSave = sNetplayBattleSave;
+    sNetplayBattleSave = FALSE;
+    return fullSave;
 }
 
 bool8 Netplay_LinkHasFailed(void)
