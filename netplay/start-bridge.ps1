@@ -4,7 +4,7 @@ param(
     [string]$TrainerName,
     [ValidateSet(0, 1)]
     [int]$Gender = 0,
-    [string]$MapFile = (Join-Path (Split-Path -Parent $PSScriptRoot) "pokefirered_modern.map"),
+    [string]$MapFile = "",
     [string]$WorldHost = "127.0.0.1",
     [int]$WorldPort = 8765,
     [int]$GdbPort = 2345,
@@ -15,6 +15,11 @@ param(
 $ErrorActionPreference = "Stop"
 $NetplayDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BridgeScript = Join-Path $NetplayDir "gdb_bridge.py"
+
+$PackageRoot = Split-Path -Parent $NetplayDir
+if ([string]::IsNullOrWhiteSpace($MapFile)) {
+    $MapFile = Join-Path $PackageRoot "pokefirered_modern.map"
+}
 
 if (-not (Test-Path $BridgeScript)) {
     throw "Could not find gdb_bridge.py beside this script: $BridgeScript"
