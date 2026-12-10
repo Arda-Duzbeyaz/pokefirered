@@ -28,7 +28,7 @@ Movement update:
 4=east. The server persists map group, map number, coordinates, facing and
 trainer identity. It does not store Pokémon, inventory or story progress.
 
-## ROM/desktop mailbox v1
+## ROM/desktop mailbox v2
 
 The GBA ROM and desktop bridge share a 64-byte little-endian structure in
 EWRAM. The linker map exports the symbol `gNetplayMailbox`; the bridge resolves
@@ -37,7 +37,7 @@ its address from the map file. The mailbox layout is:
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 4 | Magic `0x4B4E544F` |
-| 4 | 2 | Version (`1`) |
+| 4 | 2 | Version (`2`) |
 | 6 | 2 | Structure size (`64`) |
 | 8 | 4 | Local sequence counter |
 | 12 | 4 | Remote sequence counter |
