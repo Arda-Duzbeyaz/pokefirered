@@ -39,16 +39,32 @@ Python's standard library; no `pip install` is required.
    server. Enter the in-game overworld and walk a few tiles. The bridge reads
    the ROM's EWRAM mailbox and relays the trainer's map and position.
 
-For a second local player, start another mGBA instance with a separate game
-save. Enable its GDB server on port `2346`, then run:
+For a second local player on the same PC:
 
-```powershell
-.\\netplay\\start-bridge.ps1 -TrainerName FRIEND -GdbPort 2346
-```
+1. Make a folder such as `C:\\FireRedMultiplayer\\Player2` and copy the exact
+   same `pokefirered_modern.gba` into it. Keep the shared `.map` and `netplay`
+   folder in the main `C:\\FireRedMultiplayer` folder.
+2. Start a **separate mGBA process/window** and load the copy from `Player2`.
+   Keep each instance's save file separate (the easiest setup is mGBA's
+   default save-beside-ROM setting, which creates a different `.sav` beside
+   each ROM copy). Do not point both instances at the same save file.
+3. In the second mGBA instance, start its GDB server bound to `127.0.0.1` on
+   port `2346`.
+4. In another PowerShell window, run:
+
+   ```powershell
+   .\\netplay\\start-bridge.ps1 -TrainerName FRIEND -GdbPort 2346
+   ```
+
+Use two independent mGBA processes, not **File → New multiplayer window**:
+that menu connects the emulators with a local link cable, whereas this first
+test needs two independent game sessions connected only through the presence
+server.
 
 The helper gives each trainer/port a separate identity file. The current ROM
 supports three remote trainer slots, so the first world supports up to four
-players total (you plus three friends).
+players total (you plus three friends). All players must use byte-identical
+copies of this ROM build, but each must keep their own save file.
 
 ## Separate computers on the same trusted LAN
 
