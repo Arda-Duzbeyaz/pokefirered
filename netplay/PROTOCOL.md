@@ -131,9 +131,10 @@ A bridge sends `link_join` with an integer `linkType` and a per-connection
 `requestId` echoed in `link_waiting` and `link_ready`. The server matches
 players from the same world and link type, sends `link_waiting` until the
 required count is met, and sends `link_ready` with sessionId, playerSlot,
-playerCount and players. Supported types are 0x1111, 0x1122, 0x1133 (trade),
-0x2211, 0x2233, 0x2244 (two-player battles), and 0x2255 (four-player multi
-battle). Each participant sends `link_frame` with sessionId, seq (starting
+playerCount and players. Supported types include 0x1111, 0x1122, 0x1133 and 0x1144 for trade, 0x2233 and 0x2244
+for two-player battles, and 0x2255 for four-player multi battle. The 0x2211
+battle execution phase and trade continuation phases preserve their original
+group and slots. A multi battle carries all four players into that phase. Each participant sends `link_frame` with sessionId, seq (starting
 at 1) and eight unsigned 16-bit words; the server acknowledges and relays
 complete frames in player-slot order. Frames must be consecutive. The bridge
 keeps at most 16 unassembled outgoing frames in flight per player. The ROM

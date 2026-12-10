@@ -8,6 +8,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 
 from gdb_bridge import (
@@ -633,6 +634,38 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(world.link_rx_idle_frames, 1)
         self.assertEqual(struct.unpack_from("<I", gdb.data, 28)[0], 0)
         self.assertEqual(world.link_frames, [])
+
+    def test_active_link_ends_when_a_save_state_restores_old_ring_cursors(self):
+        base = 0x02010000
+        memory = bytearray(LINK_MAILBOX_SIZE)
+        LINK_MAILBOX_HEADER.pack_into(
+            memory, 0, LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
+            LINK_GAME_JOIN_REQUESTED, LINK_BRIDGE_SESSION_READY, 0x2233,
+            0, 2, 3, 2, 1, 1, 7,
+        )
+        gdb = Mock()
+        gdb.read_memory.side_effect = lambda address, size: bytes(memory[address - base:address - base + size])
+
+        def write_memory(address, data):
+            memory[address - base:address - base + len(data)] = data
+
+        gdb.write_memory.side_effect = write_memory
+        world = WorldConnection("localhost", 8765, "kanto", "ASH", 0, Path("identity.json"))
+        world.sock = Mock()
+        world.link_generation = 7
+        world.link_join_requested = True
+        world.link_session_id = "active-link"
+        world.link_slot = 0
+        world.link_player_count = 2
+        world.link_tx_cursor = 12
+        world.link_rx_cursor = 5
+
+        process_link_mailbox(gdb, base, world)
+
+        self.assertTrue(world.link_failed)
+        self.assertIsNone(world.link_session_id)
+        self.assertTrue(struct.unpack_from("<I", memory, 12)[0] & LINK_BRIDGE_SESSION_FAILED)
+        world.sock.sendall.assert_called_once_with(b'{"type":"link_leave"}\n')
 
     def test_gdb_remote_memory_write_round_trip(self):
         listener = socket.socket()

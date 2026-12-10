@@ -1890,7 +1890,7 @@ static u32 NetplayLinkMain1(u8 *shouldAdvanceLinkState, u16 *sendCmd, u16 (*recv
         // Retain commands and defer callbacks that could overwrite them.
         for (i = 0; i < CMD_LENGTH; i++)
         {
-            if (sendCmd[i] != LINKCMD_NONE)
+            if (sendCmd[i] != 0)
             {
                 sNetplaySendStalled = TRUE;
                 return gLinkStatus;

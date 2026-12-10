@@ -7,27 +7,36 @@ This branch consolidates `multiplayer/phase-2-link-sessions` (8a54579c)
 and `multiplayer/online-foundation` (4ef8184e); both original branches
 are retained. The common history contains the GDB resume/diagnostic fixes.
 
-## Current branch milestone
+## Current branch milestones
 
-- The ARM build passes with presence mailbox v4 and cable mailbox v5. Their
-  sizes and addresses remain 64 bytes at `0x020397E8` and 1320 bytes at
-  `0x02039828`.
-- Two headless mGBA 0.10.5 cores with separate saves, real GDB bridges and a
-  TLS world server rendered both trainers. Walking into the stationary
-  trainer stopped on the adjacent tile. The original build allowed the
-  moving trainer through the same occupied tile.
-- Under the same two-core setup, the original cable adapter reported
-  a send queue overflow during player-data exchange. The updated adapter
-  waits for leader confirmation, forwards both player-data blocks and
-  trainer cards, and applies backpressure without dropping native commands.
-  Both cores entered the native two-player Colosseum after the exchange.
-- The host suite exercises concurrent cable frames, sequence gaps, stalled
-  games, initial trainer positions, reconnect, and authenticated TLS.
-- Build packages include a verified delta against the exact baseline ROM
-  build. The checksums identify both required input and expected output.
-- The two-core harness started Cable Club matchmaking at the native script
-  step after the save prompt. Full receptionist-to-results play, trading,
-  and a test across separate internet connections are pending.
+- `0afef590` separated overworld trainer sprites from native link-player
+  slots and fixed the Cable Club command queue. In a two-core comparison,
+  the baseline showed a send queue overflow during player-data exchange.
+  The updated branch waited for leader confirmation, exchanged both player
+  blocks and trainer cards, and entered the native two-player Colosseum.
+- Both mGBA 0.10.5 cores displayed both trainers, and the moving trainer
+  stopped next to the occupied tile. Bridge-first and server-last startup
+  worked. Map changes hid both trainers, then restored them on return.
+  Stopping an emulator removed its avatar, and restarting it recovered the
+  same identity with one avatar. A running trainer selected the running step
+  on the other core, and a change of facing propagated.
+- A local native single battle exchanged move choices and attacks. The two
+  games recorded complementary win and loss outcomes.
+- The native Trade Center showed both rosters, accepted both players'
+  choices, reconnected the same pair for the trade animation, and put the
+  incoming Pokémon in each party. A longer check covers the subsequent
+  save and restart. The emulator fixtures started Cable Club matchmaking
+  at the native step after the save prompt and triggered the trade seats.
+- Cable Club releases and reopens the cable at several points. The server
+  now preserves the previous participants and slots for the next battle or
+  trade phase. The ROM recognises the post-confirmation trade link type
+  `0x1144`. The four-player battle continuation has a host regression test.
+- The cross-compiled ROM contains presence mailbox v4 and cable mailbox v5.
+  The mailboxes remain 64 bytes at `0x020397E8` and 1320 bytes at
+  `0x02039828` respectively. The host suite covers 47 scenarios, including
+  frame ordering, stalls, reconnect, save-state cursor rewind and verified TLS.
+- Test kits include an xdelta patch and SHA-256 hashes for the exact
+  baseline and generated ROM.
 
 ## Verified baseline
 
@@ -115,28 +124,15 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 - These are source-level fixes. The new ROM build and two-instance regression
   tests are still required; live battles and trades remain unverified.
 
-## Next gates
+## Outstanding verification
 
-1. Run unified CI and compile the updated ROM.
-2. Verify the second player can reach and use the Cable Club receptionist
-   while the first player is waiting.
-3. Cancel matchmaking and verify both remote trainers remain visible and
-   no invisible collision obstacles remain.
-4. Repeat join/cancel several times, including map changes and reconnects.
-5. Complete a native Cable Club single battle, then test trading on disposable
-   saves and verify return-to-overworld behaviour.
-6. Integrate direct overworld invitations, secure internet deployment,
-   cooperative/social features and the standalone Windows client.
-
-Each player's original game, party, inventory, story and save remain
-independent. Public internet security, finished battles/trades, standalone
-Windows application and cooperative story gameplay are not complete.
-
-## Transport review notes
-
-Before shipping beyond local development, add regression coverage for missing
-link-frame sequences, queue saturation, frame ordering and link-session
-progress timeouts. Code inspection identified potential command loss on ROM
-queue overflow; these are review findings, not confirmed live failures.
-Collect the first two-player Cable Club trace before changing native timing
-assumptions. Do not test trades with irreplaceable saves.
+- Verify the full receptionist and save-prompt path and the post-trade
+  return and save reload with disposable in-game saves.
+- Repeat battles after returning to the overworld and verify double and
+  four-player multi battles with independent mGBA instances.
+- Exercise the Windows launchers and two physically separate networks.
+  TLS, certificate verification and join codes have passed local tests.
+- Stress simultaneous movement, disconnections during gameplay and live
+  mGBA save-state restores. Transport cursor rollback has a host test.
+- The separate invitation broker still records consent only. Cable Club
+  provides the current in-game entry point.

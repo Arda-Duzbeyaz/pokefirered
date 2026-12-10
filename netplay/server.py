@@ -33,6 +33,7 @@ LINK_TYPE_PLAYER_COUNTS = {
     0x1111: 2,  # LINKTYPE_TRADE
     0x1122: 2,  # LINKTYPE_TRADE_CONNECTING
     0x1133: 2,  # LINKTYPE_TRADE_SETUP
+    0x1144: 2,  # LINKTYPE_TRADE_DISCONNECTED
     0x2211: 2,  # LINKTYPE_BATTLE
     0x2233: 2,  # LINKTYPE_SINGLE_BATTLE
     0x2244: 2,  # LINKTYPE_DOUBLE_BATTLE
@@ -62,6 +63,9 @@ class ClientSession:
     last_seq: int = 0
     last_update_at: float = 0.0
     last_link_session_id: str | None = None
+    last_link_type: int | None = None
+    last_link_player_count: int = 0
+    last_link_slot: int = 0
     state_flags: int = 0
     link_request_id: int | None = None
 
@@ -103,7 +107,7 @@ class WorldServer:
         # Cable Club link sessions are ephemeral and never persisted. Players
         # must both request the same native FireRed link type before packets
         # can be exchanged.
-        self.link_waiting: dict[tuple[str, int], list[str]] = {}
+        self.link_waiting: dict[tuple[str, int, str | None], list[str]] = {}
         self.link_sessions: dict[str, LinkSession] = {}
         self.player_link_sessions: dict[str, str] = {}
         # Negotiated battle invitations only. The ROM link-battle transport is
@@ -416,6 +420,9 @@ class WorldServer:
             peer = self.sessions.get(player_id)
             if peer is not None:
                 peer.last_link_session_id = session_id
+                peer.last_link_type = link.link_type
+                peer.last_link_player_count = len(link.player_ids)
+                peer.last_link_slot = link.slots[player_id]
         notification = {
             "type": "link_end",
             "sessionId": session_id,
@@ -456,7 +463,18 @@ class WorldServer:
         session.link_request_id = (
             self._integer(request_id, 1, 2**31 - 1, "requestId") if request_id is not None else None
         )
-        key = (session.world_id, link_type)
+        continuation = None
+        if link_type == 0x1144:
+            if session.last_link_type not in (0x1111, 0x1122, 0x1133):
+                raise ProtocolError("link_session_required", "the trade animation needs its original partner")
+            continuation = session.last_link_session_id
+        elif link_type == 0x1122 and session.last_link_type in (0x1133, 0x1144):
+            continuation = session.last_link_session_id
+        elif link_type == 0x2211 and session.last_link_type in (0x2233, 0x2244, 0x2255):
+            continuation = session.last_link_session_id
+            required_players = session.last_link_player_count
+
+        key = (session.world_id, link_type, continuation)
         waiting = self.link_waiting.setdefault(key, [])
 
         waiting.append(session.player_id)
@@ -481,6 +499,9 @@ class WorldServer:
                 if player_id in self.sessions:
                     self.link_waiting.setdefault(key, []).append(player_id)
             return
+
+        if continuation is not None:
+            player_ids = tuple(sorted(player_ids, key=lambda player_id: self.sessions[player_id].last_link_slot))
 
         session_id = uuid.uuid4().hex
         slots = {player_id: slot for slot, player_id in enumerate(player_ids)}

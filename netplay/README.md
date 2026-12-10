@@ -121,8 +121,17 @@ python3 netplay/gdb_bridge.py --map-file pokefirered_modern.map \
   --join-code-file join-code.txt --trainer-name RED --identity-file red.json
 ```
 
-For a private certificate authority, pass `--tls-ca ca.pem` to the bridge.
-For a private encrypted network, the host can bind the server to its private
+For a certificate signed by a private CA, pass `--tls-ca ca.pem` to the bridge.
+For a private test server, this OpenSSL example generates a certificate with
+the server name the clients will use:
+
+```sh
+openssl req -x509 -newkey rsa:3072 -nodes -days 30 -subj "/CN=play.example.net" \
+  -addext "subjectAltName=DNS:play.example.net" -keyout privkey.pem -out fullchain.pem
+```
+
+Share `fullchain.pem` with the players over a trusted channel and replace
+`--tls` with `--tls-ca fullchain.pem` in their commands. For a private encrypted network, the host can bind the server to its private
 network IP and players can connect to that address using the LAN commands.
 On Windows, use `py -3` instead of `python3`.
 

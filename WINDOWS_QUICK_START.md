@@ -118,12 +118,8 @@ Each friend still runs their own mGBA instance and starts its GDB server on
 `127.0.0.1:2345` locally. The GDB port must never be forwarded or exposed to
 the LAN.
 
-**Security:** the current world-server protocol is an unauthenticated,
-unencrypted development protocol. Use it only on localhost or a trusted LAN.
-Do not port-forward TCP 8765 or expose it directly to the public internet.
-For remote friends outside your LAN, we must first add secure transport and
-account/session hardening (or use a private encrypted network as an interim
-step).
+The basic LAN commands use plain TCP. For friends on a different network,
+follow the [TLS or private-network setup](netplay/README.md#two-computers-over-the-internet).
 
 ## How offline play and separate interiors work
 
@@ -134,9 +130,10 @@ step).
   FireRed map. If one player enters a gym or building while another remains
   outside, they are on different maps and do not block one another. They can
   enter and finish the gym independently.
-- Native Cable Club battles and trades are experimental and not verified in
-  live gameplay. Outside those negotiated activities, the presence overlay
-  does not synchronize Pokémon, items, story progress or collisions.
+- Trainers on the same map block one another on occupied tiles. During
+  Cable Club matchmaking, players can share the receptionist's tile.
+- See the [development status](DEVELOPMENT_STATUS.md) for the battle and
+  trade flows exercised in mGBA.
 
 ## Reconnecting
 
@@ -150,10 +147,10 @@ not delete the file if you want to keep that trainer identity.
   `netplay` folder, or pass `-MapFile "C:\\path\\to\\pokefirered_modern.map"`.
 - **Cannot connect to GDB:** make sure mGBA's GDB server is running on the same
   port passed to `-GdbPort` and bound to `127.0.0.1`.
-- **Cannot connect to world:** start `start-server.bat` first; check the server
-  host/port and Windows Firewall.
+- **Cannot connect to world:** check that the server is running and that
+  both bridges use the correct host, port and TLS settings.
 - **No remote trainer appears:** both players must be in the overworld on the
-  same map, and both bridges must be connected. This is the first live runtime
-  test we need to complete.
+  same map and both bridges must be connected. Allow a moment for map loading
+  and the first position update.
 - **Trainer name rejected:** FireRed trainer names are limited to seven
   characters in this prototype.

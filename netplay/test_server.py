@@ -219,6 +219,37 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second_ready["linkType"], 0x1122)
         self.assertEqual({first_ready["playerCount"], second_ready["playerCount"]}, {2})
 
+    async def test_reopened_trade_stays_with_the_original_partner(self):
+        clients = []
+        for name in ("RED", "BLUE", "LEAF", "GREEN"):
+            client = await self.connect(name)
+            for previous in clients:
+                await read_message(previous[0])
+            clients.append(client)
+
+        for a, b in ((clients[0], clients[1]), (clients[2], clients[3])):
+            await self._join_link_session(a, b, 0x1133)
+            a[1].write(b'{"type":"link_leave"}\n')
+            await a[1].drain()
+            self.assertEqual((await read_message(a[0]))["type"], "link_end")
+            self.assertEqual((await read_message(b[0]))["type"], "link_end")
+            self.assertEqual((await read_message(a[0]))["type"], "link_left")
+
+        # Both guests arrive first. Equal activity types must preserve the
+        # original partner and leader slots.
+        for lead in clients[1::2]:
+            lead[1].write(b'{"type":"link_join","linkType":4420}\n')
+            await lead[1].drain()
+            self.assertEqual((await read_message(lead[0]))["type"], "link_waiting")
+        for lead, partner in ((clients[1], clients[0]), (clients[3], clients[2])):
+            partner[1].write(b'{"type":"link_join","linkType":4420}\n')
+            await partner[1].drain()
+            ready = await read_message(partner[0])
+            self.assertEqual(ready["type"], "link_ready")
+            self.assertEqual(ready["playerSlot"], 0)
+            self.assertEqual({player["playerId"] for player in ready["players"]},
+                             {lead[2]["playerId"], partner[2]["playerId"]})
+
     async def test_link_frame_waits_for_all_players_and_broadcasts_slot_order(self):
         first = await self.connect("ASH")
         second = await self.connect("MISTY")
@@ -375,6 +406,41 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(message["type"] == "link_ready" for message in ready))
         self.assertEqual({message["playerSlot"] for message in ready}, {0, 1, 2, 3})
         self.assertEqual({message["sessionId"] for message in ready}, {ready[0]["sessionId"]})
+
+    async def test_multi_battle_reopens_with_four_players_in_original_slots(self):
+        clients = []
+        for name in ("RED", "BLUE", "LEAF", "GREEN"):
+            client = await self.connect(name)
+            for previous in clients:
+                await read_message(previous[0])
+            clients.append(client)
+
+        for index, (reader, writer, _) in enumerate(clients):
+            writer.write(b'{"type":"link_join","linkType":8789}\n')
+            await writer.drain()
+            if index < 3:
+                self.assertEqual((await read_message(reader))["type"], "link_waiting")
+        for index, (reader, _, _) in enumerate(clients):
+            self.assertEqual((await read_message(reader))["playerSlot"], index)
+
+        clients[0][1].write(b'{"type":"link_leave"}\n')
+        await clients[0][1].drain()
+        for reader, _, _ in clients:
+            self.assertEqual((await read_message(reader))["type"], "link_end")
+        self.assertEqual((await read_message(clients[0][0]))["type"], "link_left")
+
+        for index, (reader, writer, _) in enumerate(reversed(clients)):
+            writer.write(b'{"type":"link_join","linkType":8721}\n')
+            await writer.drain()
+            if index < 3:
+                waiting = await read_message(reader)
+                self.assertEqual(waiting["type"], "link_waiting")
+                self.assertEqual(waiting["requiredPlayers"], 4)
+        for index, (reader, _, _) in enumerate(clients):
+            ready = await read_message(reader)
+            self.assertEqual(ready["type"], "link_ready")
+            self.assertEqual(ready["playerSlot"], index)
+            self.assertEqual(ready["playerCount"], 4)
 
     async def test_disconnect_ends_active_link_session_for_remaining_partner(self):
         first = await self.connect("ASH")
