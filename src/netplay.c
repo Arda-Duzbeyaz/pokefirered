@@ -1,5 +1,6 @@
 #include "global.h"
 #include "netplay.h"
+#include "link.h"
 #include "field_player_avatar.h"
 #include "overworld.h"
 
@@ -192,6 +193,20 @@ bool8 Netplay_LinkBegin(u16 linkType)
 {
     if (!Netplay_LinkCanStart())
         return FALSE;
+
+    /* Leave unsupported link activities on the original hardware serial path. */
+    switch (linkType)
+    {
+    case LINKTYPE_TRADE:
+    case LINKTYPE_TRADE_SETUP:
+    case LINKTYPE_BATTLE:
+    case LINKTYPE_SINGLE_BATTLE:
+    case LINKTYPE_DOUBLE_BATTLE:
+    case LINKTYPE_MULTI_BATTLE:
+        break;
+    default:
+        return FALSE;
+    }
 
     gNetplayLinkMailbox.requestedLinkType = linkType;
     gNetplayLinkMailbox.playerSlot = 0xFF;
