@@ -31,7 +31,9 @@ Updated: 10 December 2026
 - The phase-2 server broker matches Cable Club participants by native link type,
   supports two-player trade/battle sessions and four-player multi-battle
   sessions, and reassembles each complete serial frame before relaying it.
-- The phase-2 ROM build and live Cable Club session still need validation.
+- The phase-2 ROM build now passes GitHub Actions, including the native link
+  mailbox EWRAM map check. Live Cable Club battle/trade sessions still need
+  validation in mGBA.
 
 ## Not yet verified in a live multiplayer session
 
