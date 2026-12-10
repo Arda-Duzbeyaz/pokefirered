@@ -246,11 +246,11 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(MAILBOX_HEADER.size, 16)
         self.assertEqual(PLAYER_STATE.size, 12)
         self.assertEqual(MAILBOX_SIZE, 64)
-        self.assertEqual(LINK_MAILBOX_HEADER.size, 40)
-        self.assertEqual(LINK_TX_PACKET.size, 20)
-        self.assertEqual(LINK_RX_PACKET.size, 68)
-        self.assertEqual(LINK_MAILBOX_SIZE, 5672)
-        self.assertEqual(LINK_QUEUE_CAPACITY, 64)
+        self.assertEqual(LINK_MAILBOX_HEADER.size, 36)
+        self.assertEqual(LINK_TX_PACKET.size, 16)
+        self.assertEqual(LINK_RX_PACKET.size, 64)
+        self.assertEqual(LINK_MAILBOX_SIZE, 1316)
+        self.assertEqual(LINK_QUEUE_CAPACITY, 16)
         self.assertEqual(MAILBOX_HEADER.unpack(struct.pack("<IHHII", MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4)),
                          (MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4))
 
@@ -274,7 +274,7 @@ class GDBBridgeTests(unittest.TestCase):
                     self.data, 0,
                     LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
                     LINK_GAME_JOIN_REQUESTED, 0, 0x2233, 0xFF, 0,
-                    0, 0, 0, 0, 1,
+                    0, 0, 0, 0,
                 )
 
             def read_memory(self, address, size):
@@ -327,7 +327,7 @@ class GDBBridgeTests(unittest.TestCase):
                     LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
                     LINK_GAME_JOIN_REQUESTED,
                     LINK_BRIDGE_CONNECTED | LINK_BRIDGE_SESSION_READY,
-                    0x2233, 0, 2, 1, 0, 0, 0, 2,
+                    0x2233, 0, 2, 1, 0, 0, 0,
                 )
 
             def read_memory(self, address, size):
@@ -372,7 +372,7 @@ class GDBBridgeTests(unittest.TestCase):
             [0xCAFE, 7, 8, 9, 10, 11, 12, 13],
         ]
         world.link_frames[0]["commands"] = incoming_commands
-        LINK_TX_PACKET.pack_into(gdb.data, LINK_TX_OFFSET, 1, *outgoing)
+        LINK_TX_PACKET.pack_into(gdb.data, LINK_TX_OFFSET, *outgoing)
 
         process_link_mailbox(gdb, base, world)
 
@@ -380,9 +380,8 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<I", gdb.data, 24)[0], 1)
         self.assertEqual(struct.unpack_from("<I", gdb.data, 28)[0], 1)
         received = LINK_RX_PACKET.unpack_from(gdb.data, LINK_RX_OFFSET)
-        self.assertEqual(received[0], 1)
         self.assertEqual(
-            received[1:],
+            received,
             tuple(incoming_commands[0] + incoming_commands[1] + [0] * 16),
         )
         self.assertEqual(world.link_frames, [])
