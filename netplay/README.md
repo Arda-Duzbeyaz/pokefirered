@@ -77,6 +77,15 @@ For a second mGBA instance on the same computer, start its GDB server on a
 different local port (for example 2346) and use `--gdb-port 2346` plus a
 different identity file. Each instance needs its own game save.
 
+## Diagnose mGBA GDB memory reads
+
+If the bridge reports a timeout for an `m...` memory-read command, stop the
+bridge with Ctrl+C while leaving mGBA running. Double-click
+`netplay/diagnose-mgba-gdb.bat`. The diagnostic makes four read-only probes:
+EWRAM base (4 bytes), then the FireRed mailbox address (4, 16, and 64 bytes).
+It does not write to or change game memory. Share the full output so the
+failing address/size can be isolated before changing the bridge again.
+
 ## Network security
 
 The current world server protocol is an unauthenticated, unencrypted
