@@ -20,7 +20,8 @@ Updated: 10 December 2026
 - **22/22 Python host-side tests pass.**
 - GitHub Actions successfully built `pokefirered_modern.gba`, verified
   `gNetplayMailbox` in EWRAM, and uploaded the ROM and linker map.
-- The user confirmed the modified ROM starts and runs in mGBA without crashing.
+- The user confirmed the previous two-remote-trainer prototype starts and runs in mGBA without crashing.
+- The expanded four-player mailbox-v2 ROM has now compiled successfully and is packaged with the server, bridge, and Windows setup guide; the user still needs to launch this newer build.
 - Windows PowerShell helpers and a quick-start guide are being added for the
   first real multi-instance test.
 
