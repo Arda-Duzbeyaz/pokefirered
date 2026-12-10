@@ -28,16 +28,17 @@ REMOTE_SEQUENCE_OFFSET = 12
 REMOTE_STATES_OFFSET = MAILBOX_HEADER.size + PLAYER_STATE.size
 
 LINK_MAILBOX_MAGIC = 0x4B4C4E54
-LINK_MAILBOX_VERSION = 1
-LINK_QUEUE_CAPACITY = 64
+LINK_MAILBOX_VERSION = 2
+LINK_QUEUE_CAPACITY = 16
+MAX_PENDING_LINK_FRAMES = 64
 LINK_GAME_JOIN_REQUESTED = 1 << 0
 LINK_BRIDGE_CONNECTED = 1 << 0
 LINK_BRIDGE_WAITING = 1 << 1
 LINK_BRIDGE_SESSION_READY = 1 << 2
 LINK_BRIDGE_SESSION_FAILED = 1 << 3
-LINK_MAILBOX_HEADER = struct.Struct("<IHHIIHBBIIIII")
-LINK_TX_PACKET = struct.Struct("<I8H")
-LINK_RX_PACKET = struct.Struct("<I32H")
+LINK_MAILBOX_HEADER = struct.Struct("<IHHIIHBBIIII")
+LINK_TX_PACKET = struct.Struct("<8H")
+LINK_RX_PACKET = struct.Struct("<32H")
 LINK_TX_OFFSET = LINK_MAILBOX_HEADER.size
 LINK_RX_OFFSET = LINK_TX_OFFSET + LINK_QUEUE_CAPACITY * LINK_TX_PACKET.size
 LINK_MAILBOX_SIZE = LINK_RX_OFFSET + LINK_QUEUE_CAPACITY * LINK_RX_PACKET.size
@@ -341,7 +342,7 @@ class WorldConnection:
             self.link_failed = False
         elif kind == "link_frame":
             if message.get("sessionId") == self.link_session_id:
-                if len(self.link_frames) >= LINK_QUEUE_CAPACITY:
+                if len(self.link_frames) >= MAX_PENDING_LINK_FRAMES:
                     raise BridgeError("incoming Cable Club frame queue overflow")
                 self.link_frames.append(message)
         elif kind == "link_end":
@@ -484,7 +485,6 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
     (
         magic, version, size, game_flags, bridge_flags, requested_link_type,
         player_slot, player_count, tx_write, tx_read, rx_write, rx_read,
-        next_frame_sequence,
     ) = LINK_MAILBOX_HEADER.unpack(header)
     if (
         magic != LINK_MAILBOX_MAGIC
@@ -544,11 +544,12 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
                 + LINK_TX_OFFSET
                 + (tx_read % LINK_QUEUE_CAPACITY) * LINK_TX_PACKET.size
             )
-            packet = LINK_TX_PACKET.unpack(
+            words = LINK_TX_PACKET.unpack(
                 gdb.read_memory(packet_address, LINK_TX_PACKET.size)
             )
-            sequence, *words = packet
-            world.send_link_frame(world.link_session_id, sequence, list(words))
+            # Every successfully published TX ring entry is one consecutive
+            # FireRed frame; the ring read counter therefore supplies its seq.
+            world.send_link_frame(world.link_session_id, tx_read + 1, list(words))
             tx_read += 1
             gdb.write_memory(mailbox_address + 24, struct.pack("<I", tx_read))
 
@@ -581,8 +582,7 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
         # when at least one player sent a non-zero command word.
         if not any(flattened):
             continue
-        sequence = int(frame.get("seq", 0))
-        packet = LINK_RX_PACKET.pack(sequence, *flattened)
+        packet = LINK_RX_PACKET.pack(*flattened)
         packet_address = (
             mailbox_address
             + LINK_RX_OFFSET
