@@ -246,10 +246,10 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(MAILBOX_HEADER.size, 16)
         self.assertEqual(PLAYER_STATE.size, 12)
         self.assertEqual(MAILBOX_SIZE, 64)
-        self.assertEqual(LINK_MAILBOX_HEADER.size, 36)
+        self.assertEqual(LINK_MAILBOX_HEADER.size, 40)
         self.assertEqual(LINK_TX_PACKET.size, 16)
         self.assertEqual(LINK_RX_PACKET.size, 64)
-        self.assertEqual(LINK_MAILBOX_SIZE, 1316)
+        self.assertEqual(LINK_MAILBOX_SIZE, 1320)
         self.assertEqual(LINK_QUEUE_CAPACITY, 16)
         self.assertEqual(MAILBOX_HEADER.unpack(struct.pack("<IHHII", MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4)),
                          (MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4))
@@ -274,7 +274,7 @@ class GDBBridgeTests(unittest.TestCase):
                     self.data, 0,
                     LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
                     LINK_GAME_JOIN_REQUESTED, 0, 0x2233, 0xFF, 0,
-                    0, 0, 0, 0,
+                    0, 0, 0, 0, 1,
                 )
 
             def read_memory(self, address, size):
@@ -327,7 +327,7 @@ class GDBBridgeTests(unittest.TestCase):
                     LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
                     LINK_GAME_JOIN_REQUESTED,
                     LINK_BRIDGE_CONNECTED | LINK_BRIDGE_SESSION_READY,
-                    0x2233, 0, 2, 0, 0, 0, 0,
+                    0x2233, 0, 2, 0, 0, 0, 0, 1,
                 )
 
             def read_memory(self, address, size):
@@ -369,7 +369,7 @@ class GDBBridgeTests(unittest.TestCase):
                     LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
                     LINK_GAME_JOIN_REQUESTED,
                     LINK_BRIDGE_CONNECTED | LINK_BRIDGE_SESSION_READY,
-                    0x2233, 0, 2, 1, 0, 0, 0,
+                    0x2233, 0, 2, 1, 0, 0, 0, 1,
                 )
 
             def read_memory(self, address, size):
