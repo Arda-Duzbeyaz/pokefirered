@@ -50,26 +50,24 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 - FireRed's native link teardown clears `gLinkPlayerObjectEvents` without
   deactivating the associated object events. Netplay now tracks its object-event
   IDs separately and explicitly destroys the remote sprite/object before the
-  native link slots are cleared. This addresses invisible collision ghosts
-  after cancelling a Cable Club activity.
+  native link slots are cleared. The link-state callback also refreshes online
+  presence while the overworld is active and no native link partners are
+  connected, so a remote avatar can respawn after a cancelled matchmaking wait.
 - These are source-level fixes; unified ROM build and two-instance gameplay
   regression checks are pending.
 
 ## Next gates
 
-1. Build and test the Cable Club waiting/second-player interaction.
-2. Cancel the queue and verify both remote trainers reappear without invisible
-   collision obstacles.
-3. Repeat join/cancel several times and check map changes/reconnects.
-2. With backup copies of distinct saves, test two-player movement, map
-   transitions, disconnect/reconnect, then a native Cable Club single battle.
-3. Test native trading using disposable saves, including interruptions and
-   returning to the overworld; do not claim atomic trade safety yet.
-4. Fix observed ROM-side timing/transport issues; test four-player multi-battle.
-5. Integrate explicit invitations with native session matching and a game UI.
-6. Add authenticated encrypted internet connectivity and deployment; keep
-   GDB strictly on loopback and the current world server off public networks.
-7. Expand cooperative/social gameplay and build an embedded Windows client.
+1. Run unified CI and compile the updated ROM.
+2. Verify the second player can reach and use the Cable Club receptionist
+   while the first player is waiting.
+3. Cancel matchmaking and verify both remote trainers remain visible and
+   no invisible collision obstacles remain.
+4. Repeat join/cancel several times, including map changes and reconnects.
+5. Complete a native Cable Club single battle, then test trading on disposable
+   saves and verify return-to-overworld behaviour.
+6. Integrate direct overworld invitations, secure internet deployment,
+   cooperative/social features and the standalone Windows client.
 
 Each player's original game, party, inventory, story and save remain
 independent. Public internet security, finished battles/trades, standalone

@@ -2608,6 +2608,12 @@ static void CB1_UpdateLinkState(void)
         UpdateHeldKeyCode(sPlayerKeyInterceptCallback(selfId));
         ClearAllPlayerKeys();
     }
+
+    /* This callback remains installed while FireRed is in Cable Club/link mode.
+     * Keep the online overworld layer alive while no native link partners are
+     * active, including while a player waits for a Cable Club partner. */
+    if (gMain.callback2 == CB2_Overworld && gFieldLinkPlayerCount == 0)
+        Netplay_Update();
 }
 
 static void ResetAllMultiplayerState(void)
