@@ -42,9 +42,10 @@ is not a compiled ROM or playable Windows application.
 
 ## Current limitations
 
-The complete ROM has been built successfully by GitHub Actions, and the user
-has confirmed that the ROM starts and runs in mGBA. A live multi-instance
-presence test is still required. Both modified C files do cross-compile to ARM7TDMI EABI
+The expanded four-player ROM with mailbox protocol v2 has been built successfully
+by GitHub Actions. The user confirmed that the previous two-remote-trainer build
+boots in mGBA; the expanded build still needs a launch check and live multi-instance
+presence test. Both modified C files do cross-compile to ARM7TDMI EABI
 objects with Clang, and a targeted LLD smoke link verifies the 64-byte mailbox
 at `0x0201C000`; these checks do not replace the full devkitARM ROM build and
 live emulator test. Battles, trading, Pokémon
