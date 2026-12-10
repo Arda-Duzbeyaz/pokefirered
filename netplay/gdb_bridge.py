@@ -27,6 +27,21 @@ LOCAL_STATE_OFFSET = MAILBOX_HEADER.size
 REMOTE_SEQUENCE_OFFSET = 12
 REMOTE_STATES_OFFSET = MAILBOX_HEADER.size + PLAYER_STATE.size
 
+LINK_MAILBOX_MAGIC = 0x4B4C4E54
+LINK_MAILBOX_VERSION = 1
+LINK_QUEUE_CAPACITY = 64
+LINK_GAME_JOIN_REQUESTED = 1 << 0
+LINK_BRIDGE_CONNECTED = 1 << 0
+LINK_BRIDGE_WAITING = 1 << 1
+LINK_BRIDGE_SESSION_READY = 1 << 2
+LINK_BRIDGE_SESSION_FAILED = 1 << 3
+LINK_MAILBOX_HEADER = struct.Struct("<IHHIIHBBIIIII")
+LINK_TX_PACKET = struct.Struct("<I8H")
+LINK_RX_PACKET = struct.Struct("<I32H")
+LINK_TX_OFFSET = LINK_MAILBOX_HEADER.size
+LINK_RX_OFFSET = LINK_TX_OFFSET + LINK_QUEUE_CAPACITY * LINK_TX_PACKET.size
+LINK_MAILBOX_SIZE = LINK_RX_OFFSET + LINK_QUEUE_CAPACITY * LINK_RX_PACKET.size
+
 
 class BridgeError(RuntimeError):
     pass
@@ -181,6 +196,14 @@ class WorldConnection:
         self.players: dict[str, dict[str, Any]] = {}
         self.move_sequence = 0
         self.last_heartbeat = 0.0
+        self.link_join_requested = False
+        self.link_waiting = False
+        self.link_session_id: str | None = None
+        self.link_type: int | None = None
+        self.link_slot: int | None = None
+        self.link_player_count = 0
+        self.link_frames: list[dict[str, Any]] = []
+        self.link_failed = False
 
     def connect(self) -> None:
         identity: dict[str, Any] = {}
@@ -303,8 +326,65 @@ class WorldConnection:
                 p["playerId"]: p for p in message.get("players", [])
                 if p.get("playerId") != self.player_id and p.get("online", True)
             }
+        elif kind == "link_waiting":
+            self.link_join_requested = True
+            self.link_waiting = True
+            self.link_type = int(message.get("linkType", 0))
+        elif kind == "link_ready":
+            self.link_join_requested = True
+            self.link_waiting = False
+            self.link_session_id = str(message["sessionId"])
+            self.link_type = int(message["linkType"])
+            self.link_slot = int(message["playerSlot"])
+            self.link_player_count = int(message["playerCount"])
+            self.link_frames.clear()
+            self.link_failed = False
+        elif kind == "link_frame":
+            if message.get("sessionId") == self.link_session_id:
+                if len(self.link_frames) >= LINK_QUEUE_CAPACITY:
+                    raise BridgeError("incoming Cable Club frame queue overflow")
+                self.link_frames.append(message)
+        elif kind == "link_end":
+            self.link_join_requested = False
+            self.link_waiting = False
+            self.link_session_id = None
+            self.link_slot = None
+            self.link_player_count = 0
+            self.link_frames.clear()
+            self.link_failed = True
+        elif kind in ("link_left", "link_frame_ack"):
+            pass
         elif kind == "error":
             raise BridgeError(f"world server error: {message.get('code')} - {message.get('message')}")
+
+    def request_link(self, link_type: int) -> None:
+        if self.link_join_requested or self.link_session_id is not None:
+            return
+        self._send({"type": "link_join", "linkType": link_type})
+        self.link_join_requested = True
+        self.link_waiting = True
+        self.link_type = link_type
+        self.link_failed = False
+        print(f"Waiting for a Cable Club partner (link type 0x{link_type:04X}).")
+
+    def send_link_frame(self, session_id: str, sequence: int, words: list[int]) -> None:
+        self._send({
+            "type": "link_frame",
+            "sessionId": session_id,
+            "seq": sequence,
+            "words": words,
+        })
+
+    def leave_link(self) -> None:
+        if self.link_join_requested or self.link_session_id is not None:
+            self._send({"type": "link_leave"})
+        self.link_join_requested = False
+        self.link_waiting = False
+        self.link_session_id = None
+        self.link_type = None
+        self.link_slot = None
+        self.link_player_count = 0
+        self.link_frames.clear()
 
     def send_move(self, state: tuple[int, ...]) -> None:
         self.move_sequence += 1
@@ -325,6 +405,8 @@ class WorldConnection:
     def close(self) -> None:
         if self.sock is not None:
             try:
+                if self.link_join_requested or self.link_session_id is not None:
+                    self._send({"type": "link_leave"})
                 self._send({"type": "leave"})
             except OSError:
                 pass
