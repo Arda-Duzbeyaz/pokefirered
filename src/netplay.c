@@ -215,7 +215,6 @@ bool8 Netplay_LinkBegin(u16 linkType)
     gNetplayLinkMailbox.txReadSequence = 0;
     gNetplayLinkMailbox.rxWriteSequence = 0;
     gNetplayLinkMailbox.rxReadSequence = 0;
-    gNetplayLinkMailbox.nextFrameSequence = 1;
     gNetplayLinkMailbox.gameFlags = NETPLAY_LINK_GAME_JOIN_REQUESTED;
     return TRUE;
 }
@@ -230,7 +229,6 @@ void Netplay_LinkEnd(void)
     gNetplayLinkMailbox.txReadSequence = 0;
     gNetplayLinkMailbox.rxWriteSequence = 0;
     gNetplayLinkMailbox.rxReadSequence = 0;
-    gNetplayLinkMailbox.nextFrameSequence = 1;
 }
 
 bool8 Netplay_LinkGetSession(u8 *localId, u8 *playerCount)
