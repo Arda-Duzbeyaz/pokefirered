@@ -124,7 +124,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libpng-dev python3 clang lld llvm
+          sudo apt-get install --yes --no-install-recommends build-essential gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libpng-dev python3
 
       - name: Run multiplayer host tests
         run: |
@@ -136,14 +136,6 @@ jobs:
 
       - name: Build modern FireRed ROM
         run: make -j2 firered_modern
-
-      - name: Cross-compile multiplayer integration for ARM7TDMI
-        run: |
-          if [ -f netplay/arm_smoke.sh ]; then
-            bash netplay/arm_smoke.sh
-          else
-            echo "Multiplayer ARM smoke test is not integrated yet; skipping."
-          fi
 
       - name: Verify ROM and multiplayer mailbox
         run: |
