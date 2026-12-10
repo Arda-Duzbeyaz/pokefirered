@@ -9,10 +9,14 @@ from pathlib import Path
 
 from gdb_bridge import (
     MAILBOX_HEADER, MAILBOX_MAGIC, MAILBOX_SIZE, MAILBOX_VERSION, REMOTE_PLAYER_COUNT,
+    LINK_MAILBOX_HEADER, LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
+    LINK_QUEUE_CAPACITY, LINK_TX_OFFSET, LINK_RX_OFFSET, LINK_TX_PACKET, LINK_RX_PACKET,
+    LINK_GAME_JOIN_REQUESTED, LINK_BRIDGE_CONNECTED, LINK_BRIDGE_WAITING,
+    LINK_BRIDGE_SESSION_READY, LINK_BRIDGE_SESSION_FAILED,
     MailboxNotReady,
     PLAYER_STATE, GDBRemote, assign_remote_slots, checksum, encode_packet,
     encode_player, local_snapshot_changed, parse_map_symbol, player_hash, publish_remote_states,
-    read_local_state, WorldConnection,
+    process_link_mailbox, read_local_state, WorldConnection,
 )
 from server import WorldServer
 
@@ -250,6 +254,123 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(set(slots.values()), {0, 1, 2})
         self.assertEqual(assign_remote_slots(players, "self", slots), slots)
 
+
+    def test_link_mailbox_requests_a_native_cable_club_session(self):
+        class FakeGDB:
+            def __init__(self, base):
+                self.base = base
+                self.data = bytearray(LINK_MAILBOX_SIZE)
+                LINK_MAILBOX_HEADER.pack_into(
+                    self.data, 0,
+                    LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
+                    LINK_GAME_JOIN_REQUESTED, 0, 0x2233, 0xFF, 0,
+                    0, 0, 0, 0, 1,
+                )
+
+            def read_memory(self, address, size):
+                start = address - self.base
+                return bytes(self.data[start:start + size])
+
+            def write_memory(self, address, data):
+                start = address - self.base
+                self.data[start:start + len(data)] = data
+
+        class FakeWorld:
+            def __init__(self):
+                self.sock = object()
+                self.link_join_requested = False
+                self.link_waiting = False
+                self.link_session_id = None
+                self.link_type = None
+                self.link_slot = None
+                self.link_player_count = 0
+                self.link_frames = []
+                self.link_failed = False
+                self.requested = []
+
+            def request_link(self, link_type):
+                self.requested.append(link_type)
+                self.link_join_requested = True
+                self.link_waiting = True
+                self.link_type = link_type
+
+        base = 0x02020000
+        gdb = FakeGDB(base)
+        world = FakeWorld()
+        process_link_mailbox(gdb, base, world)
+
+        self.assertEqual(world.requested, [0x2233])
+        bridge_flags = struct.unpack_from("<I", gdb.data, 12)[0]
+        self.assertEqual(
+            bridge_flags,
+            LINK_BRIDGE_CONNECTED | LINK_BRIDGE_WAITING,
+        )
+        self.assertEqual(gdb.data[18:20], b"\\xFF\\x00")
+
+    def test_link_mailbox_transfers_native_command_frames_both_directions(self):
+        class FakeGDB:
+            def __init__(self, base):
+                self.base = base
+                self.data = bytearray(LINK_MAILBOX_SIZE)
+                LINK_MAILBOX_HEADER.pack_into(
+                    self.data, 0,
+                    LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
+                    LINK_GAME_JOIN_REQUESTED,
+                    LINK_BRIDGE_CONNECTED | LINK_BRIDGE_SESSION_READY,
+                    0x2233, 0, 2, 1, 0, 0, 0, 2,
+                )
+
+            def read_memory(self, address, size):
+                start = address - self.base
+                return bytes(self.data[start:start + size])
+
+            def write_memory(self, address, data):
+                start = address - self.base
+                self.data[start:start + len(data)] = data
+
+        class FakeWorld:
+            def __init__(self):
+                self.sock = object()
+                self.link_join_requested = True
+                self.link_waiting = False
+                self.link_session_id = "cable-session"
+                self.link_type = 0x2233
+                self.link_slot = 0
+                self.link_player_count = 2
+                self.link_frames = [{
+                    "type": "link_frame",
+                    "sessionId": "cable-session",
+                    "seq": 1,
+                    "playerCount": 2,
+                    "commands": [
+                        [0x2222, 0x1133, 1, 2, 3, 4, 5, 6],
+                        [0xCAFE, 7, 8, 9, 10, 11, 12, 13],
+                    ],
+                }]
+                self.link_failed = False
+                self.sent = []
+
+            def send_link_frame(self, session_id, sequence, words):
+                self.sent.append((session_id, sequence, words))
+
+        base = 0x02020000
+        gdb = FakeGDB(base)
+        world = FakeWorld()
+        outgoing = [0xAABB, 1, 2, 3, 4, 5, 6, 7]
+        LINK_TX_PACKET.pack_into(gdb.data, LINK_TX_OFFSET, 1, *outgoing)
+
+        process_link_mailbox(gdb, base, world)
+
+        self.assertEqual(world.sent, [("cable-session", 1, outgoing)])
+        self.assertEqual(struct.unpack_from("<I", gdb.data, 24)[0], 1)
+        self.assertEqual(struct.unpack_from("<I", gdb.data, 28)[0], 1)
+        received = LINK_RX_PACKET.unpack_from(gdb.data, LINK_RX_OFFSET)
+        self.assertEqual(received[0], 1)
+        self.assertEqual(
+            received[1:],
+            tuple(world.link_frames[0]["commands"][0] + world.link_frames[0]["commands"][1] + [0] * 16)
+            if world.link_frames else tuple(outgoing + [0] * 24),
+        )
 
     def test_gdb_remote_memory_write_round_trip(self):
         listener = socket.socket()
