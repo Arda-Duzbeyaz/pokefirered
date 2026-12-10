@@ -59,9 +59,14 @@ copies of this ROM build, but each must keep their own save file.
 
 ## Test native Cable Club battles and trades
 
-This phase-two build includes an experimental transport for FireRed's existing
+This unified development build includes an experimental transport for FireRed's existing
 Cable Club link protocol. It does not replace the original battle or trade
 rules.
+
+Before testing, close both emulators and back up each separate .sav file.
+Use disposable copies for trade testing, never your only save. Keep the old
+working package in a separate folder. Use matching ROM, map, server and
+bridge files from this build; do not mix versions.
 
 1. Keep the single world-server window running.
 2. Keep both mGBA instances and both bridge windows running.
@@ -120,8 +125,9 @@ step).
   FireRed map. If one player enters a gym or building while another remains
   outside, they are on different maps and do not block one another. They can
   enter and finish the gym independently.
-- The current prototype does not synchronize battles, trades, Pokémon, items,
-  story progress, or collisions.
+- Native Cable Club battles and trades are experimental and not verified in
+  live gameplay. Outside those negotiated activities, the presence overlay
+  does not synchronize Pokémon, items, story progress or collisions.
 
 ## Reconnecting
 

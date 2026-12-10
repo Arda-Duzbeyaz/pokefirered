@@ -326,6 +326,91 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ended["reason"], "player_disconnected")
         self.assertEqual(len(self.server.link_sessions), 0)
 
+    async def test_battle_challenge_can_be_accepted_by_invited_player(self):
+        challenger = await self.connect("ASH")
+        target = await self.connect("MISTY")
+        await read_message(challenger[0])  # player_joined
+
+        challenger[1].write(json.dumps({
+            "type": "battle_challenge",
+            "targetPlayerId": target[2]["playerId"],
+        }).encode("utf-8") + b"\n")
+        await challenger[1].drain()
+
+        sent = await read_message(challenger[0])
+        invite = await read_message(target[0])
+        self.assertEqual(sent["type"], "battle_challenge_sent")
+        self.assertEqual(invite["type"], "battle_invite")
+        self.assertEqual(invite["battleId"], sent["battleId"])
+
+        target[1].write(json.dumps({
+            "type": "battle_response",
+            "battleId": invite["battleId"],
+            "accept": True,
+        }).encode("utf-8") + b"\n")
+        await target[1].drain()
+
+        first_event = await read_message(challenger[0])
+        second_event = await read_message(target[0])
+        self.assertEqual(first_event["type"], "battle_negotiated")
+        self.assertEqual(second_event, first_event)
+        self.assertEqual(first_event["transport"], "not_yet_attached")
+
+    async def test_battle_challenge_can_be_declined(self):
+        challenger = await self.connect("ASH")
+        target = await self.connect("MISTY")
+        await read_message(challenger[0])
+
+        challenger[1].write(json.dumps({
+            "type": "battle_challenge",
+            "targetPlayerId": target[2]["playerId"],
+        }).encode("utf-8") + b"\n")
+        await challenger[1].drain()
+        sent = await read_message(challenger[0])
+        invite = await read_message(target[0])
+
+        target[1].write(json.dumps({
+            "type": "battle_response",
+            "battleId": invite["battleId"],
+            "accept": False,
+        }).encode("utf-8") + b"\n")
+        await target[1].drain()
+
+        declined = await read_message(challenger[0])
+        acknowledged = await read_message(target[0])
+        self.assertEqual(declined, {"type": "battle_declined", "battleId": sent["battleId"]})
+        self.assertEqual(acknowledged, {
+            "type": "battle_response_ack",
+            "battleId": sent["battleId"],
+            "accepted": False,
+        })
+
+    async def test_only_invited_player_can_accept_battle(self):
+        challenger = await self.connect("ASH")
+        target = await self.connect("MISTY")
+        third = await self.connect("BROCK")
+        await read_message(challenger[0])
+        await read_message(challenger[0])
+        await read_message(target[0])
+
+        challenger[1].write(json.dumps({
+            "type": "battle_challenge",
+            "targetPlayerId": target[2]["playerId"],
+        }).encode("utf-8") + b"\n")
+        await challenger[1].drain()
+        sent = await read_message(challenger[0])
+        await read_message(target[0])
+
+        third[1].write(json.dumps({
+            "type": "battle_response",
+            "battleId": sent["battleId"],
+            "accept": True,
+        }).encode("utf-8") + b"\n")
+        await third[1].drain()
+        error = await read_message(third[0])
+        self.assertEqual(error["type"], "error")
+        self.assertEqual(error["code"], "not_battle_target")
+
     async def test_invalid_coordinates_are_rejected(self):
         first = await self.connect("ASH")
         first[1].write(json.dumps({

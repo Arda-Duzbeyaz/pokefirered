@@ -76,3 +76,65 @@ Protocol against a GDB server bound to `127.0.0.1`. It only issues `m` (read
 memory) and `M` (write memory) commands to the EWRAM mailbox. The final Windows
 application is intended to embed the mGBA core and use its in-process bus API
 instead of exposing a GDB port.
+
+## Battle invitation negotiation (server-side foundation)
+
+The world server supports explicit, expiring battle invitations. These messages
+only negotiate consent; they do not yet bind an invitation to the separate native Cable Club
+transport or start a battle in the ROM.
+
+Challenge:
+
+```json
+{"type":"battle_challenge","targetPlayerId":"<online-player-id>"}
+```
+
+The challenger receives `battle_challenge_sent`; the target receives
+`battle_invite` with a `battleId`, challenger summary, and 30-second expiry.
+
+Accept or decline (only the invited target may respond):
+
+```json
+{"type":"battle_response","battleId":"<battle-id>","accept":true}
+```
+
+A declined invitation produces `battle_declined` for the challenger and
+`battle_response_ack` for the target. An accepted invitation produces
+`battle_negotiated` for both participants. The current response explicitly
+marks the battle transport as `not_yet_attached`: this is an invitation/session
+broker milestone, not a playable battle yet. The challenger may cancel a
+pending invitation with `battle_cancel`. Pending invitations are cancelled
+when either participant disconnects. A trainer can participate in only one
+pending invitation at a time. Expired invitations are cleared on heartbeat or
+new challenges; completed invitations are not retained.
+
+The next invitation milestone is to bind the accepted invitation to the
+existing experimental Cable Club transport and ROM interaction UI. The ROM must
+not enter battle until the native link handshake is implemented and both
+players have accepted.
+
+## Native Cable Club link transport (experimental)
+
+The separate ROM link mailbox `gNetplayLinkMailbox` uses magic
+`0x4B4C4E54`, version 3 and a size of 1320 bytes. The header is 40 bytes,
+followed by 16 transmit packets of eight little-endian u16 words and 16
+receive packets of four players' eight-word commands. Each ring uses
+separate producer/consumer counters. A session generation counter changes
+when the ROM opens a new link activity. Both mailbox symbols must be
+resolved from the same ROM build's linker map.
+
+A bridge sends `link_join` with an integer `linkType`. The server matches
+players from the same world and link type, sends `link_waiting` until the
+required count is met, and sends `link_ready` with sessionId, playerSlot,
+playerCount and players. Supported types are 0x1111, 0x1122, 0x1133 (trade),
+0x2211, 0x2233, 0x2244 (two-player battles), and 0x2255 (four-player multi
+battle). Each participant sends `link_frame` with sessionId, seq (starting
+at 1) and eight unsigned 16-bit words; the server acknowledges and relays
+complete frames in player-slot order. `link_leave` or a disconnect ends
+the session; peers receive `link_end`. The bridge marks the ROM session
+failed on network loss. This is independent from overworld presence.
+
+The invitation broker and Cable Club matchmaking are not yet connected:
+accepting an invitation does not open the Cable Club or reserve a peer.
+Do not advertise a working direct battle invitation UI until that
+integration is implemented. Native gameplay remains unverified.

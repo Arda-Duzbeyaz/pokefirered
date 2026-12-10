@@ -190,5 +190,9 @@ jobs:
             netplay/start-server.bat
             netplay/start-bridge.bat
             netplay/README.md
+            netplay/diagnose-mgba-gdb.bat
+            netplay/diagnose_mgba_gdb.py
+            netplay/PROTOCOL.md
+            DEVELOPMENT_STATUS.md
           if-no-files-found: error
           retention-days: 14
