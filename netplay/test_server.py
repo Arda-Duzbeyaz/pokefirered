@@ -183,7 +183,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         challenger[1].write(json.dumps({
             "type": "battle_challenge",
             "targetPlayerId": target[2]["playerId"],
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await challenger[1].drain()
 
         sent = await read_message(challenger[0])
@@ -196,7 +196,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
             "type": "battle_response",
             "battleId": invite["battleId"],
             "accept": True,
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await target[1].drain()
 
         first_event = await read_message(challenger[0])
@@ -213,7 +213,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         challenger[1].write(json.dumps({
             "type": "battle_challenge",
             "targetPlayerId": target[2]["playerId"],
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await challenger[1].drain()
         sent = await read_message(challenger[0])
         invite = await read_message(target[0])
@@ -222,7 +222,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
             "type": "battle_response",
             "battleId": invite["battleId"],
             "accept": False,
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await target[1].drain()
 
         declined = await read_message(challenger[0])
@@ -245,7 +245,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         challenger[1].write(json.dumps({
             "type": "battle_challenge",
             "targetPlayerId": target[2]["playerId"],
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await challenger[1].drain()
         sent = await read_message(challenger[0])
         await read_message(target[0])
@@ -254,7 +254,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
             "type": "battle_response",
             "battleId": sent["battleId"],
             "accept": True,
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await third[1].drain()
         error = await read_message(third[0])
         self.assertEqual(error["type"], "error")
