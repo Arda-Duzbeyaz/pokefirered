@@ -4,9 +4,11 @@
 #include "global.h"
 
 #define NETPLAY_MAILBOX_MAGIC 0x4B4E544F
-#define NETPLAY_MAILBOX_VERSION 3
+#define NETPLAY_MAILBOX_VERSION 4
 #define NETPLAY_REMOTE_PLAYER_COUNT 3
 #define NETPLAY_PLAYER_STATE_READY (1 << 0)
+#define NETPLAY_PLAYER_STATE_RUNNING (1 << 1)
+#define NETPLAY_PLAYER_STATE_LINK (1 << 2)
 
 /*
  * This structure is shared with the desktop bridge through the mGBA GDB
@@ -38,7 +40,7 @@ struct NetplayMailbox
 };
 
 #define NETPLAY_LINK_MAILBOX_MAGIC 0x4B4C4E54
-#define NETPLAY_LINK_MAILBOX_VERSION 4
+#define NETPLAY_LINK_MAILBOX_VERSION 5
 #define NETPLAY_LINK_QUEUE_CAPACITY 16
 
 #define NETPLAY_LINK_GAME_JOIN_REQUESTED (1 << 0)
@@ -62,7 +64,7 @@ struct NetplayLinkRxPacket
 /*
  * A second EWRAM mailbox carries native FireRed link-cable command frames.
  * The game owns gameFlags, txWriteSequence, rxReadSequence and
- * nextFrameSequence. The desktop bridge owns bridgeFlags, playerSlot,
+ * sessionGeneration. The desktop bridge owns bridgeFlags, playerSlot,
  * playerCount, txReadSequence and rxWriteSequence. Keeping producer/consumer
  * counters separate avoids read-modify-write races between the two processes.
  */
@@ -93,6 +95,7 @@ void Netplay_Update(void);
 bool8 Netplay_LinkCanStart(void);
 bool8 Netplay_LinkBegin(u16 linkType);
 void Netplay_LinkEnd(void);
+bool8 Netplay_LinkHasFailed(void);
 bool8 Netplay_LinkGetSession(u8 *localId, u8 *playerCount);
 bool8 Netplay_LinkPushFrame(const u16 *words);
 bool8 Netplay_LinkPopFrame(struct NetplayLinkRxPacket *frame);

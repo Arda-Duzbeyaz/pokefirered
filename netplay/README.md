@@ -7,52 +7,23 @@ lockstep or own game progression.
 
 ## Current implementation
 
-- Four-player world cap: one local trainer plus three remote trainer slots.
-- SQLite-backed trainer identity and last-known map position.
-- Resume tokens, reconnect after disconnect/server restart, five-second
-  heartbeats, and 30-second idle-session cleanup.
-- FireRed publishes the local trainer state through a 64-byte EWRAM mailbox.
-- The desktop bridge reads/writes that mailbox through mGBA 0.10.x's local GDB
-  Remote Serial Protocol server. It sends the GDB continue command immediately
-  after attaching, because mGBA pauses emulation when a debugger connects.
-- Three remote avatars reuse FireRed's linked-trainer graphics and movement
-  animation.
-- Remote avatars are shown only when the remote and local trainer have the same
-  FireRed map group and map number.
-- A compact, versioned EWRAM mailbox, `gNetplayLinkMailbox`, carries native
-  eight-word FireRed link command frames between the ROM and desktop bridge.
-  Its session-generation counter distinguishes successive Cable Club activities.
-- The server brokers Cable Club sessions by native FireRed link type. Trade,
-  standard battle, single battle, and double battle sessions require two
-  matching players; multi battle requires four.
-- The server aligns each player's frame sequence and broadcasts a complete
-  player-slot-ordered cable frame only after every session participant has
-  supplied that sequence. The ROM adapter feeds those frames into FireRed's
-  existing link receive queue.
-- The bridge toggles a liveness bit in the link mailbox on every successful
-  poll and waits for the ROM's local-sprite READY bit before advertising a
-  trainer to the server. The ROM clears stale local presence until its current
-  trainer sprite exists, hides stale remote avatars when the heartbeat stops,
-  and waits for a short map-start grace period before creating remote sprites.
-- Presence and link mailbox protocol versions are bumped when these runtime
-  semantics change. Loading a save-state from the previous build therefore
-  forces a clean mailbox/trainer-tracking reset, and an older bridge is rejected
-  rather than silently running with incompatible heartbeat behaviour.
-- Overworld avatar updates pause while FireRed's native link session is open,
-  so the online layer cannot compete with the native link system for its shared
-  player-object slots.
+- Four-player worlds with separate game saves, persistent trainer identities,
+  map-specific visibility and automatic bridge reconnect.
+- Online trainer sprites have their own lifecycle. They use FireRed's walking,
+  running and facing animations and block the local trainer on occupied
+  tiles. The Cable Club allows a shared interaction tile while a trainer queues.
+- The bridge requires a live local trainer before joining the world and
+  republishes current coordinates on reconnect. Remote sprites expire when
+  the local emulator loses its bridge heartbeat.
+- FireRed's native cable battles and trades use a separate, versioned
+  command mailbox. The leader confirms a match in the Cable Club. Player
+  data and commands continue through FireRed's native link handlers.
+- The bridge and server bound cable queues and terminate stalled or
+  rewound sessions. On a link interruption, reconnect and start a new
+  Cable Club activity. Use in-game saves to continue across ROM versions.
 
-The native link transport is experimental. Once a session is ready, the
-bridge prints two-second Cable Club transport counters, separates idle frames
-from non-empty received frames, and reports per-slot native command counts
-(`LINK_TYPE`, `BLOCK_INIT`, `BLOCK_CONT`, and others). These diagnostics help
-show whether a freeze is before the player-data handshake, during block transfer,
-or after the game receives the commands. A successful session handshake and
-frame relay are not yet proof that the in-game battle or trade flow is fully
-working; those still require live Cable Club tests. If the world connection drops
-during a link session, the bridge marks that session failed so FireRed exits
-the link activity cleanly; players must reconnect and re-enter the Cable Club
-rather than resuming a battle mid-stream.
+See [development status](../DEVELOPMENT_STATUS.md) for the scenarios verified
+on the current build.
 
 ## Independent play and interiors
 
@@ -76,10 +47,9 @@ independent-save design.
 
 ## Windows quick start
 
-See [WINDOWS_QUICK_START.md](../WINDOWS_QUICK_START.md). The build artifact is
-intended to contain:
+See [WINDOWS_QUICK_START.md](../WINDOWS_QUICK_START.md). The multiplayer kit contains an xdelta patch for the matching baseline,
+build checksums, and these runtime files:
 
-- `pokefirered_modern.gba`
 - `pokefirered_modern.map`
 - `netplay/server.py` and `netplay/gdb_bridge.py`
 - `netplay/start-server.ps1` and `netplay/start-bridge.ps1`
@@ -124,36 +94,47 @@ sends the continue command before its four read-only probes. This matters
 because mGBA pauses emulation when a GDB debugger attaches. Share the full
 output so the first failing address/size can be isolated.
 
-## Network security
+## Two computers over the internet
 
-The current world server protocol is an unauthenticated, unencrypted
-development protocol. It is suitable only for localhost or a trusted LAN.
-Do not port-forward TCP 8765 or expose it directly to the public internet.
-The mGBA GDB server is local-only and must never be exposed to a network.
+One player hosts the world server. Each player runs mGBA and a bridge on their
+own computer, with both bridges pointing at the host's world server. Leave
+both mGBA GDB servers on `127.0.0.1`. The only port that needs to be reachable
+from the other computer is the world server's TCP port.
 
-Before remote friends connect over the public internet, the server needs secure
-transport, account/session hardening, abuse/rate controls, and a deployment
-strategy. A private encrypted network can be considered for an interim test,
-but it does not replace production hardening.
+For a direct connection, use a DNS name that points to the server and a TLS
+certificate valid for that name. The remote player must be able to reach the
+server's TCP port through the host firewall and router. Give the other player
+the shared join code, stored as a single line in `join-code.txt`. The server's
+private key stays on the host.
 
-## Validation status
+```sh
+python3 netplay/server.py --host 0.0.0.0 --port 8765 \
+  --tls-cert fullchain.pem --tls-key privkey.pem --join-code-file join-code.txt
+```
 
-- The user has confirmed two local mGBA instances connect to the same world
-  server and both trainers appear.
-- Host-side tests cover the world server, Cable Club matchmaking/frame
-  reassembly, GDB bridge, and the two EWRAM mailbox layouts.
-- The phase-2 build must pass CI checks for both mailbox symbols before the
-  updated ROM is handed out.
-- Battles, trades, movement under sustained play, and four-player sessions
-  still require live emulator testing.
+On each computer, use the server's DNS name with its certificate. Use a different
+identity file for each local emulator instance.
 
-## Next engineering gates
+```sh
+python3 netplay/gdb_bridge.py --map-file pokefirered_modern.map \
+  --world-host play.example.net --world-port 8765 --tls \
+  --join-code-file join-code.txt --trainer-name RED --identity-file red.json
+```
 
-1. Validate movement, map transitions, disconnect, and reconnect during longer
-   two-instance sessions.
-2. Validate Cable Club battle and trade sessions using the native FireRed link
-   frame adapter; fix any compatibility issues in the ROM-side queue handling.
-3. Verify four-player multi battles and four-player trade-room behaviour.
-4. Add secure remote-hosting for friends on different networks.
-5. Build the standalone Windows client by embedding mGBA and replacing the
-   temporary GDB bridge with an in-process memory/link adapter.
+For a private certificate authority, pass `--tls-ca ca.pem` to the bridge.
+For a private encrypted network, the host can bind the server to its private
+network IP and players can connect to that address using the LAN commands.
+On Windows, use `py -3` instead of `python3`.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s netplay -v
+make -j2 firered_modern
+```
+
+For a two-instance test, bring both trainers to the same map, walk into
+each other, change maps and reconnect one bridge. At the Cable Club Direct
+Corner, choose the same activity on both games. The leader confirms twice.
+Use disposable in-game saves for trade testing. After the activity, check
+that both players can return to the overworld and start a second session.

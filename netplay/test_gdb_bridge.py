@@ -1,6 +1,9 @@
 import asyncio
 import json
 import socket
+import ssl
+import subprocess
+import shutil
 import struct
 import tempfile
 import threading
@@ -14,7 +17,7 @@ from gdb_bridge import (
     LINK_GAME_JOIN_REQUESTED, LINK_BRIDGE_CONNECTED, LINK_BRIDGE_WAITING,
     LINK_BRIDGE_SESSION_READY, LINK_BRIDGE_SESSION_FAILED, LINK_BRIDGE_HEARTBEAT,
     LOCAL_STATE_READY,
-    MailboxNotReady,
+    MailboxBusy, MailboxNotReady,
     PLAYER_STATE, GDBRemote, assign_remote_slots, checksum, encode_packet,
     encode_player, local_snapshot_changed, parse_map_symbol, player_hash, publish_remote_states,
     process_link_mailbox, read_local_state, WorldConnection,
@@ -117,6 +120,32 @@ class BridgeWorldConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved_identity["playerId"], resumed.player_id)
         self.assertNotEqual(saved_identity["resumeToken"], "not-the-original-token")
 
+    @unittest.skipUnless(shutil.which("openssl"), "TLS fixture requires OpenSSL")
+    async def test_tls_connects_with_verified_server_certificate_and_join_code(self):
+        directory = Path(self.temp_dir.name)
+        cert, key = directory / "certificate.pem", directory / "key.pem"
+        await asyncio.to_thread(
+            subprocess.run, ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                             "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1",
+                             "-addext", "subjectAltName=IP:127.0.0.1"],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_tls.load_cert_chain(cert, key)
+        await self.server.close()
+        self.server = WorldServer(directory / "tls-world.sqlite3", join_code="friends-only")
+        self.address = await self.server.start("127.0.0.1", 0, tls=server_tls)
+        client_tls = ssl.create_default_context(cafile=str(cert))
+        client = WorldConnection(*self.address, "kanto-test", "ASH", 0, directory / "tls.json",
+                                 tls=client_tls, join_code="friends-only")
+        self.clients.append(client)
+        await asyncio.to_thread(client.connect)
+        self.assertIn(client.player_id, self.server.sessions)
+        await asyncio.to_thread(client.send_move, (1, 0, 2, 5, 5, 19, 11, 0, 0))
+        await asyncio.sleep(.05)
+        events = await asyncio.to_thread(client.poll)
+        self.assertTrue(any(event["type"] == "state_ack" for event in events))
+
     async def test_bridge_clients_join_and_relay_a_remote_move(self):
         first = WorldConnection(*self.address, "kanto-test", "ASH", 0,
                                  Path(self.temp_dir.name) / "ash.json")
@@ -136,6 +165,21 @@ class BridgeWorldConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(state_messages), 1)
         self.assertEqual(state_messages[0]["player"]["name"], "MISTY")
         self.assertEqual((state_messages[0]["player"]["x"], state_messages[0]["player"]["y"]), (12, 9))
+
+    async def test_initial_trainer_location_and_flags_are_visible_in_join_event(self):
+        first = WorldConnection(*self.address, "kanto-test", "ASH", 0,
+                                Path(self.temp_dir.name) / "ash.json")
+        second = WorldConnection(*self.address, "kanto-test", "MISTY", 1,
+                                 Path(self.temp_dir.name) / "misty.json")
+        self.clients.extend([first, second])
+        await asyncio.to_thread(first.connect)
+        await asyncio.to_thread(second.connect, (1, 1, 4, 5, 6, 17, 10, 3, 0))
+        await asyncio.sleep(0.05)
+        messages = await asyncio.to_thread(first.poll)
+        player = next(event["player"] for event in messages if event["type"] == "player_joined")
+        self.assertEqual((player["mapGroup"], player["mapNum"], player["x"], player["y"]), (5, 6, 17, 10))
+        self.assertEqual(player["flags"], 2)
+        self.assertEqual(PLAYER_STATE.unpack(encode_player(player))[7], 2)
 
     async def test_four_players_each_receive_the_other_three_in_mailbox(self):
         trainers = [
@@ -296,6 +340,10 @@ class GDBBridgeTests(unittest.TestCase):
                 self.link_slot = None
                 self.link_player_count = 0
                 self.link_frames = []
+                self.link_ending = False
+                self.link_last_frame = 0
+                self.link_tx_cursor = 0
+                self.link_rx_cursor = 0
                 self.link_failed = False
                 self.link_generation = None
                 self.requested = []
@@ -358,6 +406,10 @@ class GDBBridgeTests(unittest.TestCase):
                 self.link_slot = 0
                 self.link_player_count = 2
                 self.link_frames = []
+                self.link_ending = False
+                self.link_last_frame = 0
+                self.link_tx_cursor = 0
+                self.link_rx_cursor = 0
                 self.link_failed = False
                 self.link_generation = 1
                 self.left = 0
@@ -422,6 +474,10 @@ class GDBBridgeTests(unittest.TestCase):
                 self.link_slot = None
                 self.link_player_count = 0
                 self.link_frames = []
+                self.link_ending = False
+                self.link_last_frame = 0
+                self.link_tx_cursor = 0
+                self.link_rx_cursor = 0
                 self.link_failed = True
                 self.link_generation = None
 
@@ -480,6 +536,10 @@ class GDBBridgeTests(unittest.TestCase):
                 self.link_rx_idle_frames = 0
                 self.link_tx_commands = {}
                 self.link_rx_commands = [{} for _ in range(4)]
+                self.link_ending = False
+                self.link_last_frame = 0
+                self.link_tx_cursor = 0
+                self.link_rx_cursor = 0
                 self.link_failed = False
                 self.link_generation = None
                 self.sent = []
@@ -556,6 +616,10 @@ class GDBBridgeTests(unittest.TestCase):
                 self.link_rx_idle_frames = 0
                 self.link_tx_commands = {}
                 self.link_rx_commands = [{} for _ in range(4)]
+                self.link_ending = False
+                self.link_last_frame = 0
+                self.link_tx_cursor = 0
+                self.link_rx_cursor = 0
                 self.link_failed = False
                 self.link_generation = None
 
@@ -627,6 +691,11 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(sequence, 2)
         self.assertEqual(local[:7], (1, 0, 4, 1, 2, 10, 11))
         self.assertEqual(local[7], LOCAL_STATE_READY)
+
+        struct.pack_into("<I", gdb.data, 8, 3)
+        with self.assertRaises(MailboxBusy):
+            read_local_state(gdb, base)
+        struct.pack_into("<I", gdb.data, 8, 4)
 
         players = {
             "local": {"playerId": "local"},

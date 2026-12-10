@@ -1,6 +1,7 @@
 import asyncio
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -267,6 +268,68 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_frame, expected)
         self.assertEqual(second_frame, expected)
         self.assertEqual(self.server.link_sessions[session_id].next_frame_sequence, 2)
+
+    async def test_cable_frames_remain_ordered_across_concurrent_writers(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+        ready, _ = await self._join_link_session(first, second)
+        session_id = ready["sessionId"]
+
+        async def send(client, slot):
+            for sequence in range(1, 25):
+                client[1].write(json.dumps({
+                    "type": "link_frame", "sessionId": session_id, "seq": sequence,
+                    "words": [sequence, slot] + [0] * 6,
+                }).encode() + b"\n")
+                await client[1].drain()
+
+        await asyncio.gather(send(first, 0), send(second, 1))
+        for reader, _, _ in (first, second):
+            messages = [await read_message(reader) for _ in range(48)]
+            frames = [message for message in messages if message["type"] == "link_frame"]
+            self.assertEqual([frame["seq"] for frame in frames], list(range(1, 25)))
+            for sequence, frame in enumerate(frames, 1):
+                self.assertEqual(frame["commands"], [[sequence, slot] + [0] * 6 for slot in (0, 1)])
+        self.assertEqual(self.server.link_sessions[session_id].frame_buffers, {})
+
+    async def test_sequence_gap_ends_only_cable_session(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+        ready, _ = await self._join_link_session(first, second)
+        session_id = ready["sessionId"]
+        frame = {"type": "link_frame", "sessionId": session_id, "seq": 2, "words": [0] * 8}
+        first[1].write(json.dumps(frame).encode() + b"\n")
+        await first[1].drain()
+        for reader, _, _ in (first, second):
+            event = await read_message(reader)
+            self.assertEqual(event["type"], "link_end")
+            self.assertEqual(event["reason"], "link_sequence_mismatch")
+
+        # A frame already sent for the same session must not kick a trainer
+        # out of the overworld if it arrives after the other peer has left.
+        second[1].write(json.dumps(frame).encode() + b'\n{"type":"heartbeat"}\n')
+        await second[1].drain()
+        self.assertEqual((await read_message(second[0]))["type"], "pong")
+        self.assertEqual(len(self.server.sessions), 2)
+
+    async def test_stalled_rom_expires_cable_session_with_both_world_clients_alive(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+        ready, _ = await self._join_link_session(first, second)
+        self.server.link_sessions[ready["sessionId"]].last_progress_at = time.monotonic() - 10
+        for reader, _, _ in (first, second):
+            event = await read_message(reader)
+            self.assertEqual(event["reason"], "link_progress_timeout")
+        self.assertEqual(len(self.server.sessions), 2)
+
+    async def test_join_code_is_checked_before_allocating_a_player(self):
+        self.server.join_code = "a private room code"
+        _, _, result = await self.connect("ASH")
+        self.assertEqual(result["code"], "access_denied")
+        self.assertEqual(len(self.server.sessions), 0)
 
     async def test_mismatched_link_types_do_not_pair_players(self):
         first = await self.connect("ASH")

@@ -4908,11 +4908,6 @@ static bool8 DoesObjectCollideWithObjectAt(struct ObjectEvent *objectEvent, s16 
         curObject = &gObjectEvents[i];
         if (curObject->active && curObject != objectEvent)
         {
-            /* Online trainers remain visible, but must not trap a player on
-             * the single interaction tile in places such as the Cable Club. */
-            if (isLocalPlayer && Overworld_IsNetplayTrainerObjectEvent(i))
-                continue;
-
             if ((curObject->currentCoords.x == x && curObject->currentCoords.y == y) || (curObject->previousCoords.x == x && curObject->previousCoords.y == y))
             {
                 if (AreElevationsCompatible(objectEvent->currentElevation, curObject->currentElevation))
@@ -4920,7 +4915,7 @@ static bool8 DoesObjectCollideWithObjectAt(struct ObjectEvent *objectEvent, s16 
             }
         }
     }
-    return FALSE;
+    return isLocalPlayer && Overworld_NetplayTrainerBlocks(x, y, objectEvent->currentElevation);
 }
 
 bool8 IsBerryTreeSparkling(u8 localId, u8 mapNum, u8 mapGroup)

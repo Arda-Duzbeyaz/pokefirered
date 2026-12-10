@@ -126,7 +126,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends build-essential gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libpng-dev python3
+          sudo apt-get install --yes --no-install-recommends build-essential gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libpng-dev python3 xdelta3
 
       - name: Run multiplayer host tests
         run: |
@@ -175,12 +175,26 @@ jobs:
             echo "No multiplayer mailbox in this baseline ROM."
           fi
 
-      - name: Upload ROM and linker map
+      - name: Create and verify multiplayer ROM patch
+        if: github.ref == 'refs/heads/multiplayer/unified-development'
+        run: |
+          git fetch --depth=1 origin 841dfaf2fed5d76c992b148b695dd350b2cd6e08
+          git worktree add --detach "$RUNNER_TEMP/firered-patch-base" FETCH_HEAD
+          make -C "$RUNNER_TEMP/firered-patch-base" -j2 firered_modern
+          base="$RUNNER_TEMP/firered-patch-base/pokefirered_modern.gba"
+          xdelta3 -e -S none -A -s "$base" pokefirered_modern.gba firered-multiplayer.xdelta
+          xdelta3 -d -s "$base" firered-multiplayer.xdelta "$RUNNER_TEMP/patched.gba"
+          cmp pokefirered_modern.gba "$RUNNER_TEMP/patched.gba"
+          sha256sum "$base" | sed 's| .*|  baseline.gba|' > rom-checksums.txt
+          sha256sum pokefirered_modern.gba firered-multiplayer.xdelta >> rom-checksums.txt
+
+      - name: Upload multiplayer kit
         uses: actions/upload-artifact@v4
         with:
-          name: pokefirered-modern-gba
+          name: firered-multiplayer-kit
           path: |
-            pokefirered_modern.gba
+            firered-multiplayer.xdelta
+            rom-checksums.txt
             pokefirered_modern.map
             WINDOWS_QUICK_START.md
             netplay/server.py

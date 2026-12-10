@@ -87,10 +87,10 @@ void Overworld_ChangeMusicTo(u16);
 bool32 IsUpdateLinkStateCBActive(void);
 
 void ClearLinkPlayerObjectEvents(void);
-bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender, u8 facing);
+bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender, u8 facing, u8 flags, u32 playerIdHash);
 void Overworld_RemoveNetplayTrainer(u8 remotePlayerId);
 void Overworld_ResetNetplayTrainerTracking(void);
-bool8 Overworld_IsNetplayTrainerObjectEvent(u8 objectEventId);
+bool8 Overworld_NetplayTrainerBlocks(s16 x, s16 y, u8 elevation);
 const struct MapHeader *const Overworld_GetMapHeaderByGroupAndId(u16, u16);
 void ObjectEventMoveDestCoords(struct ObjectEvent *, u32, s16 *, s16 *);
 void CB2_ReturnToField(void);

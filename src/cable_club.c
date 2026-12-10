@@ -210,6 +210,7 @@ static void Task_LinkupAwaitConnection(u8 taskId)
     u8 playerCount = GetLinkPlayerCount_2();
     if (CheckLinkCanceledBeforeConnection(taskId) == TRUE
      || CheckLinkCanceled(taskId) == TRUE
+     || CheckLinkErrored(taskId) == TRUE
      || playerCount < 2)
         return;
 

@@ -117,6 +117,8 @@ EWRAM_DATA u16 gBlockRecvBuffer[MAX_RFU_PLAYERS][BLOCK_BUFFER_SIZE / 2] = {};
 EWRAM_DATA u8 gBlockSendBuffer[BLOCK_BUFFER_SIZE] = {};
 static EWRAM_DATA bool8 sLinkOpen = FALSE;
 static bool8 sNetplayLinkMode;
+static bool8 sNetplayHandshakeRequested;
+static bool8 sNetplaySendStalled;
 EWRAM_DATA u16 gLinkType = 0;
 static EWRAM_DATA u16 sTimeOutCounter = 0;
 EWRAM_DATA struct LinkPlayer gLocalLinkPlayer = {};
@@ -396,7 +398,11 @@ void OpenLink(void)
         if (sNetplayLinkMode)
         {
             memset(&gLink, 0, sizeof(gLink));
+            memset(gRecvCmds, 0, sizeof(gRecvCmds));
+            memset(sBlockRecv, 0, sizeof(sBlockRecv));
             gLinkStatus = 0;
+            gLink.state = LINK_STATE_HANDSHAKE;
+            sNetplayHandshakeRequested = TRUE;
         }
         else
         {
@@ -413,7 +419,8 @@ void OpenLink(void)
         gLinkDummy2 = FALSE;
         gLinkDummy1 = FALSE;
         gReadyCloseLinkType = 0;
-        CreateTask(Task_TriggerHandshake, 2);
+        if (!sNetplayLinkMode)
+            CreateTask(Task_TriggerHandshake, 2);
     }
     else
     {
@@ -434,7 +441,14 @@ void CloseLink(void)
     if (gWirelessCommType)
         LinkRfu_Shutdown();
     else if (sNetplayLinkMode)
+    {
         Netplay_LinkEnd();
+        memset(&gLink, 0, sizeof(gLink));
+        memset(gRecvCmds, 0, sizeof(gRecvCmds));
+        gLinkStatus = 0;
+        gLastSendQueueCount = 0;
+        gLastRecvQueueCount = 0;
+    }
     sLinkOpen = FALSE;
     if (!sNetplayLinkMode)
         DisableSerial();
@@ -544,6 +558,10 @@ u16 LinkMain2(const u16 *heldKeys)
             gLinkCallback();
         CheckErrorStatus();
     }
+    else if (sNetplayLinkMode)
+    {
+        CheckErrorStatus();
+    }
     return gLinkStatus;
 }
 
@@ -599,6 +617,13 @@ static void ProcessRecvCmds(u8 unused)
             struct BlockTransfer * blockRecv;
 
             blockRecv = &sBlockRecv[i];
+            if (sNetplayLinkMode && (gRecvCmds[i][1] == 0
+                || gRecvCmds[i][1] > sizeof(gDecompressionBuffer)
+                || (gRemoteLinkPlayersNotReceived[i] && gRecvCmds[i][1] != sizeof(struct LinkPlayerBlock))))
+            {
+                gLinkStatus |= LINK_STAT_ERROR_CHECKSUM;
+                return;
+            }
             blockRecv->pos = 0;
             blockRecv->size = gRecvCmds[i][1];
             blockRecv->multiplayerId = gRecvCmds[i][2];
@@ -606,22 +631,24 @@ static void ProcessRecvCmds(u8 unused)
         }
         case LINKCMD_CONT_BLOCK:
         {
-            if (sBlockRecv[i].size > BLOCK_BUFFER_SIZE)
-            {
-                u16 *buffer;
-                u16 j;
+            u16 pos = sBlockRecv[i].pos;
+            u16 size = sBlockRecv[i].size;
+            u16 words = CMD_LENGTH - 1;
+            u16 *buffer = size > BLOCK_BUFFER_SIZE ? (u16 *)gDecompressionBuffer : gBlockRecvBuffer[i];
+            u16 j;
 
-                buffer = (u16 *)gDecompressionBuffer;
-                for (j = 0; j < CMD_LENGTH - 1; j++)
-                    buffer[(sBlockRecv[i].pos / 2) + j] = gRecvCmds[i][j + 1];
-            }
-            else
+            if (sNetplayLinkMode)
             {
-                u16 j;
-
-                for (j = 0; j < CMD_LENGTH - 1; j++)
-                    gBlockRecvBuffer[i][(sBlockRecv[i].pos / 2) + j] = gRecvCmds[i][j + 1];
+                if (pos >= size)
+                {
+                    gLinkStatus |= LINK_STAT_ERROR_CHECKSUM;
+                    return;
+                }
+                if (words > (size - pos + 1) / 2)
+                    words = (size - pos + 1) / 2;
             }
+            for (j = 0; j < words; j++)
+                buffer[(pos / 2) + j] = gRecvCmds[i][j + 1];
 
             sBlockRecv[i].pos += (CMD_LENGTH - 1) * 2;
 
@@ -634,7 +661,16 @@ static void ProcessRecvCmds(u8 unused)
 
                     block = (struct LinkPlayerBlock *)&gBlockRecvBuffer[i];
                     linkPlayer = &gLinkPlayers[i];
+                    if (sNetplayLinkMode && (
+                        memcmp(block->magic1, sASCIIGameFreakInc, sizeof(sASCIIGameFreakInc)) != 0
+                        || memcmp(block->magic2, sASCIIGameFreakInc, sizeof(sASCIIGameFreakInc)) != 0))
+                    {
+                        gLinkStatus |= LINK_STAT_ERROR_CHECKSUM;
+                        return;
+                    }
                     *linkPlayer = block->linkPlayer;
+                    if (sNetplayLinkMode)
+                        linkPlayer->name[PLAYER_NAME_LENGTH] = EOS;
                     if ((linkPlayer->version & 0xFF) == VERSION_RUBY || (linkPlayer->version & 0xFF) == VERSION_SAPPHIRE)
                     {
                         linkPlayer->progressFlagsCopy = 0;
@@ -665,6 +701,11 @@ static void ProcessRecvCmds(u8 unused)
             SetBerryBlenderLinkCallback();
             break;
         case LINKCMD_SEND_BLOCK_REQ:
+            if (sNetplayLinkMode && gRecvCmds[i][1] >= ARRAY_COUNT(sBlockRequests))
+            {
+                gLinkStatus |= LINK_STAT_ERROR_CHECKSUM;
+                return;
+            }
             SendBlock(0, sBlockRequests[gRecvCmds[i][1]].address, sBlockRequests[gRecvCmds[i][1]].size);
             break;
         case LINKCMD_SEND_HELD_KEYS:
@@ -743,6 +784,9 @@ void StartSendingKeysToLink(void)
 {
     if (gWirelessCommType)
         StartSendingKeysToRfu();
+    else if (sNetplayLinkMode)
+        // A quiet command queue must still be able to start the link room.
+        gHeldKeyCodeToSend = LINK_KEY_CODE_EMPTY;
 
     gLinkCallback = LinkCB_SendHeldKeys;
 }
@@ -790,6 +834,11 @@ void OpenLinkTimed(void)
     sPlayerDataExchangeStatus = EXCHANGE_NOT_STARTED;
     sTimeOutCounter = 0;
     OpenLink();
+    if (sNetplayLinkMode)
+    {
+        sNetplayHandshakeRequested = FALSE;
+        SetSuppressLinkErrorMessage(TRUE);
+    }
 }
 
 u8 GetLinkPlayerDataExchangeStatusTimed(int minPlayers, int maxPlayers)
@@ -943,7 +992,17 @@ static void LinkCB_BlockSend(void)
     src = sBlockSend.src;
     gSendCmd[0] = LINKCMD_CONT_BLOCK;
     for (i = 0; i < CMD_LENGTH - 1; i++)
-        gSendCmd[i + 1] = (src[sBlockSend.pos + i * 2 + 1] << 8) | src[sBlockSend.pos + i * 2];
+    {
+        u16 pos = sBlockSend.pos + i * 2;
+        if (!sNetplayLinkMode)
+            gSendCmd[i + 1] = (src[pos + 1] << 8) | src[pos];
+        else
+        {
+            gSendCmd[i + 1] = pos < sBlockSend.size ? src[pos] : 0;
+            if (pos + 1 < sBlockSend.size)
+                gSendCmd[i + 1] |= src[pos + 1] << 8;
+        }
+    }
 
     sBlockSend.pos += 14;
     if (sBlockSend.size <= sBlockSend.pos)
@@ -1074,7 +1133,12 @@ void ResetBlockReceivedFlag(u8 who)
 void CheckShouldAdvanceLinkState(void)
 {
     if ((gLinkStatus & LINK_STAT_MASTER) && EXTRACT_PLAYER_COUNT(gLinkStatus) > 1)
-        gShouldAdvanceLinkState = 1;
+    {
+        if (sNetplayLinkMode)
+            sNetplayHandshakeRequested = TRUE;
+        else
+            gShouldAdvanceLinkState = 1;
+    }
 }
 
 static u16 LinkTestCalcBlockChecksum(const u16 *src, u16 size)
@@ -1670,6 +1734,8 @@ bool8 HandleLinkConnection(void)
     if (gWirelessCommType == 0)
     {
         gLinkStatus = LinkMain1(&gShouldAdvanceLinkState, gSendCmd, gRecvCmds);
+        if (sNetplayLinkMode && sNetplaySendStalled)
+            return TRUE;
         LinkMain2(&gMain.heldKeys);
         if ((gLinkStatus & LINK_STAT_RECEIVED_NOTHING) && IsSendingKeysOverCable() == TRUE)
             return TRUE;
@@ -1798,75 +1864,64 @@ static u32 NetplayLinkMain1(u8 *shouldAdvanceLinkState, u16 *sendCmd, u16 (*recv
 {
     struct NetplayLinkRxPacket frame;
     u8 localId, playerCount;
-    u8 i, j;
-    u8 index;
-    u32 retVal;
+    u8 i;
+    u32 status;
+    bool8 received;
 
+    sNetplaySendStalled = FALSE;
+    *shouldAdvanceLinkState = 0;
     if (!Netplay_LinkGetSession(&localId, &playerCount))
     {
-        memset(recvCmds, 0, sizeof(u16) * MAX_RFU_PLAYERS * CMD_LENGTH);
-        *shouldAdvanceLinkState = 0;
-        if (gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_SESSION_FAILED)
-        {
-            gLink.state = LINK_STATE_CONN_ESTABLISHED;
-            gLink.localId = 0;
-            gLink.playerCount = 2;
-            gLink.isMaster = LINK_MASTER;
-            return LINK_STAT_CONN_ESTABLISHED | LINK_STAT_ERROR_LAG_SLAVE;
-        }
+        if (Netplay_LinkHasFailed())
+            return LINK_STAT_ERROR_LAG_SLAVE;
         return 0;
     }
 
-    gLink.state = LINK_STATE_CONN_ESTABLISHED;
     gLink.localId = localId;
     gLink.playerCount = playerCount;
-    gLink.isMaster = (localId == 0) ? LINK_MASTER : LINK_SLAVE;
-    gLink.hardwareError = FALSE;
-    gLink.badChecksum = FALSE;
-    gLink.queueFull = QUEUE_FULL_NONE;
-    gLink.lag = LAG_NONE;
-    gLink.link_field_F = 0;
+    gLink.isMaster = localId == 0 ? LINK_MASTER : LINK_SLAVE;
+    status = localId | (playerCount << LINK_STAT_PLAYER_COUNT_SHIFT);
+    if (gLink.isMaster == LINK_MASTER)
+        status |= LINK_STAT_MASTER;
 
-    /* One complete native FireRed command frame is sent for each game frame. */
     if (!Netplay_LinkPushFrame(sendCmd))
-        gLink.queueFull = QUEUE_FULL_SEND;
-    for (i = 0; i < CMD_LENGTH; i++)
-        sendCmd[i] = 0;
-
-    /* Move complete remote cable frames into FireRed's existing receive queue. */
-    while (Netplay_LinkPopFrame(&frame))
     {
-        if (gLink.recvQueue.count >= QUEUE_CAPACITY)
+        // Idle transfers can be skipped when the bridge is applying backpressure.
+        // Retain commands and defer callbacks that could overwrite them.
+        for (i = 0; i < CMD_LENGTH; i++)
         {
-            gLink.queueFull = QUEUE_FULL_RECV;
-            break;
+            if (sendCmd[i] != LINKCMD_NONE)
+            {
+                sNetplaySendStalled = TRUE;
+                return gLinkStatus;
+            }
         }
-        index = gLink.recvQueue.pos + gLink.recvQueue.count;
-        if (index >= QUEUE_CAPACITY)
-            index -= QUEUE_CAPACITY;
-        for (i = 0; i < MAX_LINK_PLAYERS; i++)
-        {
-            for (j = 0; j < CMD_LENGTH; j++)
-                gLink.recvQueue.data[i][j][index] = frame.words[i][j];
-        }
-        gLink.recvQueue.count++;
     }
 
-    DequeueRecvCmds(recvCmds);
-    gLink.sendQueue.count = Netplay_LinkGetTxPending();
-    gLastSendQueueCount = gLink.sendQueue.count;
-    gLastRecvQueueCount = gLink.recvQueue.count;
-    *shouldAdvanceLinkState = 0;
+    memset(recvCmds, 0, sizeof(u16) * MAX_RFU_PLAYERS * CMD_LENGTH);
+    received = Netplay_LinkPopFrame(&frame);
+    if (received)
+        memcpy(recvCmds, frame.words, sizeof(frame.words));
+    gLink.receivedNothing = !received;
+    gLastSendQueueCount = Netplay_LinkGetTxPending();
+    gLastRecvQueueCount = Netplay_LinkGetRxPending();
 
-    retVal = localId | (playerCount << LINK_STAT_PLAYER_COUNT_SHIFT);
-    retVal |= LINK_STAT_CONN_ESTABLISHED;
-    if (gLink.isMaster == LINK_MASTER)
-        retVal |= LINK_STAT_MASTER;
-    if (gLink.receivedNothing)
-        retVal |= LINK_STAT_RECEIVED_NOTHING;
-    if (gLink.queueFull)
-        retVal |= gLink.queueFull << LINK_STAT_ERROR_QUEUE_FULL_SHIFT;
-    return retVal;
+    if (gLink.state == LINK_STATE_HANDSHAKE)
+    {
+        // The matching server provides the same lobby information as a cable
+        // handshake. Player data exchange starts when the leader confirms.
+        if ((localId == 0 && sNetplayHandshakeRequested)
+            || (received && frame.words[0][0] == LINKCMD_SEND_LINK_TYPE))
+            gLink.state = LINK_STATE_CONN_ESTABLISHED;
+    }
+
+    if (gLink.state == LINK_STATE_CONN_ESTABLISHED)
+    {
+        status |= LINK_STAT_CONN_ESTABLISHED;
+        if (!received)
+            status |= LINK_STAT_RECEIVED_NOTHING;
+    }
+    return status;
 }
 
 u32 LinkMain1(u8 *shouldAdvanceLinkState, u16 *sendCmd, u16 (*recvCmds)[CMD_LENGTH])

@@ -59,7 +59,6 @@
 #define PLAYER_LINK_STATE_BUSY 0x81
 #define PLAYER_LINK_STATE_READY 0x82
 #define PLAYER_LINK_STATE_EXITING_ROOM 0x83
-#define NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE 0xF0
 
 static void SpriteCB_LinkPlayer(struct Sprite *);
 
@@ -103,10 +102,22 @@ static EWRAM_DATA struct WarpData sFixedDiveWarp = {};
 static EWRAM_DATA struct WarpData sFixedHoleWarp = {};
 
 static EWRAM_DATA struct InitialPlayerAvatarState sInitialPlayerAvatarState = {};
-/* Netplay avatars share FireRed's link-player movement helpers, but their
- * object-event IDs must survive independently of the native link slot array. */
-static EWRAM_DATA u8 sNetplayTrainerObjectEventIds[NETPLAY_REMOTE_PLAYER_COUNT];
-static EWRAM_DATA bool8 sNetplayTrainerTrackingInitialized;
+struct NetplayTrainer
+{
+    u32 playerIdHash;
+    struct Coords16 position;
+    struct Coords16 previous;
+    u8 spriteId;
+    u8 gender;
+    u8 facing;
+    u8 direction;
+    u8 pixelsRemaining;
+    u8 stepSize;
+    u8 flags;
+    bool8 active;
+};
+
+static EWRAM_DATA struct NetplayTrainer sNetplayTrainers[NETPLAY_REMOTE_PLAYER_COUNT];
 
 EWRAM_DATA bool8 gDisableMapMusicChangeOnMapLoad = MUSIC_DISABLE_OFF;
 static EWRAM_DATA u16 sAmbientCrySpecies = SPECIES_NONE;
@@ -1463,9 +1474,7 @@ void CB1_Overworld(void)
         else
         {
             DoCB1_Overworld(gMain.newKeys, gMain.heldKeys);
-            /* The native link/Union Room system owns these avatar slots. */
-            if (gFieldLinkPlayerCount == 0 && !IsLinkOpen())
-                Netplay_Update();
+            Netplay_Update();
         }
     }
 }
@@ -2611,10 +2620,7 @@ static void CB1_UpdateLinkState(void)
         ClearAllPlayerKeys();
     }
 
-    /* This callback remains installed while FireRed is in Cable Club/link mode.
-     * Keep the online overworld layer alive while no native link partners are
-     * active, including while a player waits for a Cable Club partner. */
-    if (gMain.callback2 == CB2_Overworld && gFieldLinkPlayerCount == 0 && !IsLinkOpen())
+    if (gMain.callback2 == CB2_Overworld)
         Netplay_Update();
 }
 
@@ -3355,246 +3361,156 @@ static void DestroyLinkPlayerObject(u8 linkPlayerId)
     objEvent->active = FALSE;
 }
 
-/* Internet players reuse FireRed's existing linked-trainer avatar graphics. */
-bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender, u8 facing)
+static void SpriteCB_NetplayTrainer(struct Sprite *sprite)
 {
-    struct LinkPlayerObjectEvent *linkPlayerObjEvent;
-    struct ObjectEvent *objEvent;
-    u8 objEventId;
+    struct NetplayTrainer *trainer = &sNetplayTrainers[sprite->data[0]];
+    u8 animation;
+    u8 elevation = MapGridGetElevationAt(trainer->position.x, trainer->position.y);
+    s16 x = trainer->position.x;
+    s16 y = trainer->position.y;
+    s16 offsetX = 0;
+    s16 offsetY = 0;
 
-    if (remotePlayerId >= NETPLAY_REMOTE_PLAYER_COUNT || gender > 1
-        || facing < DIR_SOUTH || facing > DIR_EAST)
-        return FALSE;
-
-    linkPlayerObjEvent = &gLinkPlayerObjectEvents[remotePlayerId];
-
-    /* If native link teardown cleared the slot first, remove its separately
-     * tracked/marked object before allocating another remote trainer. */
-    if (!linkPlayerObjEvent->active)
-        Overworld_RemoveNetplayTrainer(remotePlayerId);
-
-    /* A trainer can be on a different map when the local player warps. */
-    if (linkPlayerObjEvent->active)
+    if (trainer->pixelsRemaining != 0)
     {
-        objEventId = linkPlayerObjEvent->objEventId;
-        if (objEventId >= OBJECT_EVENTS_COUNT)
-        {
-            ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
-            sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
-        }
-        else
-        {
-            objEvent = &gObjectEvents[objEventId];
-            if (!objEvent->active)
-            {
-                ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
-                sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
-            }
-            else
-            {
-                objEvent->localId = NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId;
-                sNetplayTrainerObjectEventIds[remotePlayerId] = objEventId;
-                if (gSaveBlock1Ptr != NULL
-                    && (objEvent->mapGroup != gSaveBlock1Ptr->location.mapGroup
-                        || objEvent->mapNum != gSaveBlock1Ptr->location.mapNum))
-                {
-                    /* Recreate at the remote trainer's coordinates on this map. */
-                    Overworld_RemoveNetplayTrainer(remotePlayerId);
-                }
-            }
-        }
-    }
-
-    if (!linkPlayerObjEvent->active)
-    {
-        if (GetFirstInactiveObjectEventId() == OBJECT_EVENTS_COUNT)
-            return FALSE;
-        SpawnLinkPlayerObjectEvent(remotePlayerId, x, y, gender);
-        if (linkPlayerObjEvent->active)
-        {
-            sNetplayTrainerObjectEventIds[remotePlayerId] = linkPlayerObjEvent->objEventId;
-            gObjectEvents[linkPlayerObjEvent->objEventId].localId = NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId;
-        }
-        CreateLinkPlayerSprite(remotePlayerId, VERSION_FIRE_RED);
-        if (!linkPlayerObjEvent->active)
-            return FALSE;
-    }
-
-    objEventId = linkPlayerObjEvent->objEventId;
-    if (objEventId >= OBJECT_EVENTS_COUNT)
-        return FALSE;
-    objEvent = &gObjectEvents[objEventId];
-    if (!objEvent->active)
-        return FALSE;
-
-    objEvent->localId = NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId;
-    linkGender(objEvent) = gender;
-    if (objEvent->spriteId == MAX_SPRITES)
-    {
-        CreateLinkPlayerSprite(remotePlayerId, VERSION_FIRE_RED);
-        if (objEvent->spriteId == MAX_SPRITES)
-            return FALSE;
-    }
-
-    if (objEvent->currentCoords.x != x || objEvent->currentCoords.y != y)
-    {
-        s16 expectedX = objEvent->currentCoords.x;
-        s16 expectedY = objEvent->currentCoords.y;
-        s16 deltaX;
-        s16 deltaY;
-        u8 movementDirection = DIR_NONE;
-
-        /* Finish an in-flight tile step before accepting the next server tile. */
-        while (objEvent->directionSequenceIndex != 0)
-        {
-            objEvent->directionSequenceIndex--;
-            MoveCoords(linkDirection(objEvent), &objEvent->initialCoords.x, &objEvent->initialCoords.y);
-        }
-        ShiftStillObjectEventCoords(objEvent);
-        linkPlayerObjEvent->movementMode = MOVEMENT_MODE_FREE;
-
-        /* The direction travelled is not necessarily the direction the trainer faces. */
-        deltaX = x - expectedX;
-        deltaY = y - expectedY;
-        if (deltaX == 0 && deltaY == 1)
-            movementDirection = DIR_SOUTH;
-        else if (deltaX == 0 && deltaY == -1)
-            movementDirection = DIR_NORTH;
-        else if (deltaX == -1 && deltaY == 0)
-            movementDirection = DIR_WEST;
-        else if (deltaX == 1 && deltaY == 0)
-            movementDirection = DIR_EAST;
-
-        if (movementDirection != DIR_NONE)
-        {
-            /* Reuse FireRed's 16-frame linked-trainer walk animation. */
-            SetLinkPlayerObjectRange(remotePlayerId, movementDirection);
-            objEvent->directionSequenceIndex = 16;
-            ShiftObjectEventCoords(objEvent, x, y);
-            ObjectEventUpdateElevation(objEvent);
-            linkPlayerObjEvent->movementMode = MOVEMENT_MODE_FROZEN;
-        }
-        else
-        {
-            /* A warp or non-adjacent update should snap, not walk across the map. */
-            InitLinkPlayerObjectEventPos(objEvent, x, y);
-            SetLinkPlayerObjectRange(remotePlayerId, facing);
-        }
-    }
-    else if (objEvent->directionSequenceIndex != 0)
-    {
-        objEvent->directionSequenceIndex--;
-        MoveCoords(linkDirection(objEvent), &objEvent->initialCoords.x, &objEvent->initialCoords.y);
-        if (objEvent->directionSequenceIndex == 0)
-        {
-            ShiftStillObjectEventCoords(objEvent);
-            linkPlayerObjEvent->movementMode = MOVEMENT_MODE_FREE;
-            SetLinkPlayerObjectRange(remotePlayerId, facing);
-        }
+        offsetX = (trainer->previous.x - x) * trainer->pixelsRemaining;
+        offsetY = (trainer->previous.y - y) * trainer->pixelsRemaining;
+        animation = trainer->stepSize == 2
+            ? GetRunningDirectionAnimNum(trainer->direction)
+            : GetMoveDirectionAnimNum(trainer->direction);
+        trainer->pixelsRemaining -= trainer->stepSize;
     }
     else
     {
-        linkPlayerObjEvent->movementMode = MOVEMENT_MODE_FREE;
-        SetLinkPlayerObjectRange(remotePlayerId, facing);
+        trainer->previous = trainer->position;
+        animation = GetFaceDirectionAnimNum(trainer->facing);
     }
 
-    if (gSaveBlock1Ptr != NULL)
-    {
-        objEvent->mapGroup = gSaveBlock1Ptr->location.mapGroup;
-        objEvent->mapNum = gSaveBlock1Ptr->location.mapNum;
-    }
-    return objEvent->spriteId != MAX_SPRITES;
+    SetSpritePosToMapCoords(x, y, &sprite->x, &sprite->y);
+    sprite->x += 8 + offsetX;
+    sprite->y += 16 + sprite->centerToCornerVecY + offsetY;
+    sprite->oam.priority = ElevationToPriority(elevation);
+    SetObjectSubpriorityByElevation(elevation, sprite, 1);
+    StartSpriteAnimIfDifferent(sprite, animation);
+    UpdateObjectEventSpriteInvisibility(sprite, FALSE);
 }
 
-void Overworld_RemoveNetplayTrainer(u8 remotePlayerId)
+static bool8 NetplayTrainerHasSprite(const struct NetplayTrainer *trainer, u8 slot)
 {
-    u8 objEventId = OBJECT_EVENTS_COUNT;
-    u8 i;
-    struct ObjectEvent *objEvent;
-    struct LinkPlayerObjectEvent *linkPlayerObjEvent;
-    bool8 slotOwnsObject;
+    return trainer->spriteId < MAX_SPRITES
+        && gSprites[trainer->spriteId].inUse
+        && gSprites[trainer->spriteId].callback == SpriteCB_NetplayTrainer
+        && gSprites[trainer->spriteId].data[0] == slot;
+}
 
-    if (remotePlayerId >= NETPLAY_REMOTE_PLAYER_COUNT)
+bool8 Overworld_UpdateNetplayTrainer(u8 slot, s16 x, s16 y, u8 gender, u8 facing, u8 flags, u32 playerIdHash)
+{
+    struct NetplayTrainer *trainer;
+    u8 direction = DIR_NONE;
+    s16 dx, dy;
+
+    if (slot >= NETPLAY_REMOTE_PLAYER_COUNT)
+        return FALSE;
+
+    if (gender > 1 || facing < DIR_SOUTH || facing > DIR_EAST
+        || gMapHeader.mapLayout == NULL
+        || x < MAP_OFFSET || (u32)(x - MAP_OFFSET) >= gMapHeader.mapLayout->width
+        || y < MAP_OFFSET || (u32)(y - MAP_OFFSET) >= gMapHeader.mapLayout->height)
+    {
+        Overworld_RemoveNetplayTrainer(slot);
+        return FALSE;
+    }
+
+    trainer = &sNetplayTrainers[slot];
+    if (!trainer->active || trainer->playerIdHash != playerIdHash
+        || trainer->gender != gender || !NetplayTrainerHasSprite(trainer, slot))
+    {
+        Overworld_RemoveNetplayTrainer(slot);
+        trainer->spriteId = CreateObjectGraphicsSprite(
+            GetRivalAvatarGraphicsIdByStateIdAndGender(PLAYER_AVATAR_STATE_NORMAL, gender),
+            SpriteCB_NetplayTrainer, 0, 0, 0);
+        if (trainer->spriteId == MAX_SPRITES)
+            return FALSE;
+
+        gSprites[trainer->spriteId].coordOffsetEnabled = TRUE;
+        gSprites[trainer->spriteId].data[0] = slot;
+        trainer->active = TRUE;
+        trainer->gender = gender;
+        trainer->playerIdHash = playerIdHash;
+        trainer->position.x = x;
+        trainer->position.y = y;
+        trainer->previous = trainer->position;
+    }
+
+    dx = x - trainer->position.x;
+    dy = y - trainer->position.y;
+    if (dy == 0 && dx == 1)
+        direction = DIR_EAST;
+    else if (dy == 0 && dx == -1)
+        direction = DIR_WEST;
+    else if (dx == 0 && dy == 1)
+        direction = DIR_SOUTH;
+    else if (dx == 0 && dy == -1)
+        direction = DIR_NORTH;
+
+    if (dx != 0 || dy != 0)
+    {
+        trainer->previous = trainer->position;
+        trainer->position.x = x;
+        trainer->position.y = y;
+        trainer->direction = direction;
+        trainer->pixelsRemaining = direction == DIR_NONE ? 0 : 16;
+        trainer->stepSize = (flags & NETPLAY_PLAYER_STATE_RUNNING) ? 2 : 1;
+        if (direction == DIR_NONE)
+            trainer->previous = trainer->position;
+    }
+    trainer->facing = facing;
+    trainer->flags = flags;
+    return TRUE;
+}
+
+void Overworld_RemoveNetplayTrainer(u8 slot)
+{
+    struct NetplayTrainer *trainer;
+
+    if (slot >= NETPLAY_REMOTE_PLAYER_COUNT)
         return;
 
-    linkPlayerObjEvent = &gLinkPlayerObjectEvents[remotePlayerId];
-    if (sNetplayTrainerTrackingInitialized)
-        objEventId = sNetplayTrainerObjectEventIds[remotePlayerId];
-
-    if (objEventId < OBJECT_EVENTS_COUNT && objEventId != gPlayerAvatar.objectEventId)
-    {
-        objEvent = &gObjectEvents[objEventId];
-        slotOwnsObject = linkPlayerObjEvent->active && linkPlayerObjEvent->objEventId == objEventId;
-
-        /* The marker survives native link-slot clearing. The callback fallback
-         * also cleans legacy save-states created before the marker was added,
-         * but never while a native link session owns these shared slots. */
-        if (objEvent->active
-            && (objEvent->localId == NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId
-                || (slotOwnsObject && !IsLinkOpen() && gFieldLinkPlayerCount == 0)
-                || (objEvent->spriteId < MAX_SPRITES
-                    && gSprites[objEvent->spriteId].callback == SpriteCB_LinkPlayer
-                    && !IsLinkOpen() && gFieldLinkPlayerCount == 0)))
-        {
-            if (objEvent->spriteId < MAX_SPRITES)
-                DestroySprite(&gSprites[objEvent->spriteId]);
-            objEvent->active = FALSE;
-            objEvent->spriteId = MAX_SPRITES;
-            if (slotOwnsObject)
-                ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
-            if (sNetplayTrainerTrackingInitialized)
-                sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
-            return;
-        }
-    }
-
-    /* If the saved tracking ID was lost or stale, the per-player localId marker
-     * is still sufficient to find and safely remove only our own remote sprite. */
-    for (i = 0; i < OBJECT_EVENTS_COUNT; i++)
-    {
-        objEvent = &gObjectEvents[i];
-        if (i != gPlayerAvatar.objectEventId && objEvent->active
-            && objEvent->localId == NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + remotePlayerId)
-        {
-            if (objEvent->spriteId < MAX_SPRITES)
-                DestroySprite(&gSprites[objEvent->spriteId]);
-            objEvent->active = FALSE;
-            objEvent->spriteId = MAX_SPRITES;
-            if (linkPlayerObjEvent->active && linkPlayerObjEvent->objEventId == i)
-                ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
-        }
-    }
-
-    if (sNetplayTrainerTrackingInitialized)
-        sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
+    trainer = &sNetplayTrainers[slot];
+    if (trainer->active && NetplayTrainerHasSprite(trainer, slot))
+        DestroySprite(&gSprites[trainer->spriteId]);
+    memset(trainer, 0, sizeof(*trainer));
+    trainer->spriteId = MAX_SPRITES;
 }
 
 void Overworld_ResetNetplayTrainerTracking(void)
 {
-    u8 i;
+    u8 slot;
 
-    /* Removal is safe before tracking initialisation: the helper only scans
-     * for our explicit marker until the EWRAM tracking table is valid. */
-    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
-        Overworld_RemoveNetplayTrainer(i);
-
-    /* EWRAM is NOLOAD, so explicitly initialise every tracking slot. */
-    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
-        sNetplayTrainerObjectEventIds[i] = OBJECT_EVENTS_COUNT;
-    sNetplayTrainerTrackingInitialized = TRUE;
+    for (slot = 0; slot < NETPLAY_REMOTE_PLAYER_COUNT; slot++)
+        Overworld_RemoveNetplayTrainer(slot);
 }
 
-bool8 Overworld_IsNetplayTrainerObjectEvent(u8 objectEventId)
+bool8 Overworld_NetplayTrainerBlocks(s16 x, s16 y, u8 elevation)
 {
     u8 i;
-
-    if (objectEventId >= OBJECT_EVENTS_COUNT || !gObjectEvents[objectEventId].active)
-        return FALSE;
+    u8 remoteElevation;
 
     for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
     {
-        if (gObjectEvents[objectEventId].localId == NETPLAY_REMOTE_OBJECT_LOCAL_ID_BASE + i)
-            return TRUE;
+        const struct NetplayTrainer *trainer = &sNetplayTrainers[i];
+
+        // Players in the Cable Club queue must share the receptionist's tile.
+        if (!trainer->active || (trainer->flags & NETPLAY_PLAYER_STATE_LINK)
+            || !NetplayTrainerHasSprite(trainer, i))
+            continue;
+        if ((trainer->position.x == x && trainer->position.y == y)
+            || (trainer->previous.x == x && trainer->previous.y == y))
+        {
+            remoteElevation = MapGridGetElevationAt(x, y);
+            if (!elevation || !remoteElevation || elevation == remoteElevation)
+                return TRUE;
+        }
     }
     return FALSE;
 }

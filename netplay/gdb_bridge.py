@@ -9,29 +9,37 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import select
+import os
 import socket
+import ssl
 import struct
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 MAILBOX_MAGIC = 0x4B4E544F
-MAILBOX_VERSION = 3
+MAILBOX_VERSION = 4
 MAILBOX_HEADER = struct.Struct("<IHHII")
 PLAYER_STATE = struct.Struct("<8BI")
 REMOTE_PLAYER_COUNT = 3
 LOCAL_STATE_READY = 1 << 0
+NETPLAY_STATE_FLAGS = (1 << 1) | (1 << 2)
 MAILBOX_SIZE = MAILBOX_HEADER.size + PLAYER_STATE.size * (1 + REMOTE_PLAYER_COUNT)
 LOCAL_STATE_OFFSET = MAILBOX_HEADER.size
 REMOTE_SEQUENCE_OFFSET = 12
 REMOTE_STATES_OFFSET = MAILBOX_HEADER.size + PLAYER_STATE.size
 
 LINK_MAILBOX_MAGIC = 0x4B4C4E54
-LINK_MAILBOX_VERSION = 4
+LINK_MAILBOX_VERSION = 5
 LINK_QUEUE_CAPACITY = 16
 MAX_PENDING_LINK_FRAMES = 64
+# Stay below the server's 64-frame reassembly window when emulators run
+# at different speeds. A returned cable frame grants one more send credit.
+LINK_SEND_WINDOW = 16
+MOVE_INTERVAL = 0.035
+MAX_WORLD_LINE = 4096
 LINK_GAME_JOIN_REQUESTED = 1 << 0
 LINK_BRIDGE_CONNECTED = 1 << 0
 LINK_BRIDGE_WAITING = 1 << 1
@@ -78,6 +86,14 @@ class MailboxNotReady(BridgeError):
     """The ROM has not published its mailbox yet; keep the GDB session alive."""
 
 
+class MailboxBusy(BridgeError):
+    """The ROM is concurrently publishing a state. Retry without leaving."""
+
+
+class GDBError(BridgeError):
+    """The emulator connection must be opened again."""
+
+
 def checksum(payload: bytes) -> int:
     return sum(payload) & 0xFF
 
@@ -111,6 +127,7 @@ class GDBRemote:
     def __init__(self, host: str = "127.0.0.1", port: int = 2345, timeout: float = 5.0):
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.settimeout(timeout)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def close(self) -> None:
         try:
@@ -133,18 +150,18 @@ class GDBRemote:
                 self.sock.sendall(packet)
                 acknowledgement = self._recv_exact(1)
             if acknowledgement != b"+":
-                raise BridgeError(
+                raise GDBError(
                     f"unexpected acknowledgement to GDB continue command: {acknowledgement!r}"
                 )
-        except socket.timeout as error:
-            raise BridgeError("mGBA did not acknowledge the GDB continue command") from error
+        except OSError as error:
+            raise GDBError("mGBA did not acknowledge the GDB continue command") from error
 
     def _recv_exact(self, count: int) -> bytes:
         chunks = bytearray()
         while len(chunks) < count:
             part = self.sock.recv(count - len(chunks))
             if not part:
-                raise BridgeError("mGBA GDB connection closed")
+                raise GDBError("mGBA GDB connection closed")
             chunks.extend(part)
         return bytes(chunks)
 
@@ -166,7 +183,7 @@ class GDBRemote:
         actual = checksum(bytes(payload))
         if expected != actual:
             self.sock.sendall(b"-")
-            raise BridgeError(f"bad GDB response checksum: expected {expected:02x}, got {actual:02x}")
+            raise GDBError(f"bad GDB response checksum: expected {expected:02x}, got {actual:02x}")
         if acknowledge:
             self.sock.sendall(b"+")
         return bytes(payload)
@@ -180,42 +197,45 @@ class GDBRemote:
                 self.sock.sendall(packet)
                 first = self._recv_exact(1)
             if first not in (b"+", b"$"):
-                raise BridgeError(f"unexpected GDB acknowledgement: {first!r}")
+                raise GDBError(f"unexpected GDB acknowledgement: {first!r}")
             if first == b"$":
                 # In no-ack mode the response packet follows immediately; do not
                 # send an ACK byte that could be mistaken for the next command.
                 return self._recv_packet(marker_consumed=True, acknowledge=False).decode("ascii")
             return self._recv_packet().decode("ascii")
-        except socket.timeout as error:
-            raise BridgeError(f"mGBA GDB command {command!r} timed out") from error
+        except OSError as error:
+            raise GDBError(f"mGBA GDB command failed: {error}") from error
 
     def read_memory(self, address: int, size: int) -> bytes:
         response = self.command(f"m{address:x},{size:x}")
         if response.startswith("E"):
-            raise BridgeError(f"mGBA rejected memory read at 0x{address:08X}: {response}")
+            raise GDBError(f"mGBA rejected memory read at 0x{address:08X}: {response}")
         try:
             data = bytes.fromhex(response)
         except ValueError as error:
-            raise BridgeError(f"invalid GDB memory response: {response[:80]}") from error
+            raise GDBError(f"invalid GDB memory response: {response[:80]}") from error
         if len(data) != size:
-            raise BridgeError(f"short GDB memory read: wanted {size}, received {len(data)}")
+            raise GDBError(f"short GDB memory read: wanted {size}, received {len(data)}")
         return data
 
     def write_memory(self, address: int, data: bytes) -> None:
         response = self.command(f"M{address:x},{len(data):x}:{data.hex()}")
         if response != "OK":
-            raise BridgeError(f"mGBA rejected memory write at 0x{address:08X}: {response}")
+            raise GDBError(f"mGBA rejected memory write at 0x{address:08X}: {response}")
 
 
 class WorldConnection:
     def __init__(self, host: str, port: int, world: str, trainer_name: str,
-                 gender: int, identity_file: Path):
+                 gender: int, identity_file: Path, tls: ssl.SSLContext | None = None,
+                 join_code: str | None = None):
         self.host = host
         self.port = port
         self.world = world
         self.trainer_name = trainer_name
         self.gender = gender
         self.identity_file = identity_file
+        self.tls = tls
+        self.join_code = join_code
         self.sock: socket.socket | None = None
         self.rx = bytearray()
         self.player_id: str | None = None
@@ -224,6 +244,7 @@ class WorldConnection:
         self.move_sequence = 0
         self.last_heartbeat = 0.0
         self.link_join_requested = False
+        self.link_request_id = 0
         self.link_waiting = False
         self.link_session_id: str | None = None
         self.link_type: int | None = None
@@ -231,6 +252,10 @@ class WorldConnection:
         self.link_player_count = 0
         self.link_frames: list[dict[str, Any]] = []
         self.link_failed = False
+        self.link_ending = False
+        self.link_last_frame = 0
+        self.link_tx_cursor = 0
+        self.link_rx_cursor = 0
         self.link_generation: int | None = None
         self.link_tx_frames = 0
         self.link_rx_frames = 0
@@ -242,11 +267,13 @@ class WorldConnection:
         self.link_rx_pending = 0
         self.link_last_diag = 0.0
 
-    def connect(self) -> None:
+    def connect(self, initial_state: tuple[int, ...] | None = None) -> None:
         identity: dict[str, Any] = {}
         if self.identity_file.exists():
             try:
-                identity = json.loads(self.identity_file.read_text(encoding="utf-8"))
+                saved = json.loads(self.identity_file.read_text(encoding="utf-8"))
+                if isinstance(saved, dict):
+                    identity = saved
             except (OSError, json.JSONDecodeError):
                 identity = {}
 
@@ -255,11 +282,18 @@ class WorldConnection:
         # Discard only that stale identity and retry once as a new trainer.
         for attempt in range(2):
             self.sock = socket.create_connection((self.host, self.port), timeout=5)
+            if self.tls is not None:
+                self.sock = self.tls.wrap_socket(self.sock, server_hostname=self.host)
             self.sock.settimeout(5)
+            self.rx.clear()
             hello: dict[str, Any] = {
                 "type": "hello", "protocol": 1, "world": self.world,
                 "trainer": {"name": self.trainer_name, "gender": self.gender},
             }
+            if self.join_code is not None:
+                hello["joinCode"] = self.join_code
+            if initial_state is not None:
+                hello["initialState"] = self.move_fields(initial_state)
             has_resume_identity = (
                 identity.get("world") == self.world
                 and identity.get("playerId")
@@ -296,18 +330,18 @@ class WorldConnection:
         self.resume_token = welcome["resumeToken"]
         self.players = {p["playerId"]: p for p in welcome.get("players", []) if p.get("online", True)}
         self.identity_file.parent.mkdir(parents=True, exist_ok=True)
-        temporary_identity = self.identity_file.with_suffix(self.identity_file.suffix + ".tmp")
-        temporary_identity.write_text(json.dumps({
-            "world": self.world,
-            "playerId": self.player_id,
-            "resumeToken": self.resume_token,
-        }, indent=2), encoding="utf-8")
-        temporary_identity.replace(self.identity_file)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                         dir=self.identity_file.parent) as identity_file:
+            temporary_identity = Path(identity_file.name)
+            json.dump({
+                "world": self.world,
+                "playerId": self.player_id,
+                "resumeToken": self.resume_token,
+            }, identity_file, indent=2)
         try:
-            self.identity_file.chmod(0o600)
-        except OSError:
-            pass
-        self.sock.setblocking(False)
+            os.replace(temporary_identity, self.identity_file)
+        finally:
+            temporary_identity.unlink(missing_ok=True)
         self.last_heartbeat = time.monotonic()
 
     def _send(self, message: dict[str, Any]) -> None:
@@ -315,6 +349,15 @@ class WorldConnection:
             raise BridgeError("world server is not connected")
         payload = json.dumps(message, separators=(",", ":")).encode("utf-8") + b"\n"
         self.sock.sendall(payload)
+
+    @staticmethod
+    def _decode_message(line: bytes) -> dict[str, Any]:
+        if len(line) > MAX_WORLD_LINE:
+            raise BridgeError("world server sent an oversized message")
+        message = json.loads(line.decode("utf-8"))
+        if not isinstance(message, dict):
+            raise BridgeError("world server sent a non-object message")
+        return message
 
     def _read_message(self) -> dict[str, Any]:
         assert self.sock is not None
@@ -325,29 +368,39 @@ class WorldConnection:
             if not chunk:
                 raise BridgeError("world server closed the connection")
             self.rx.extend(chunk)
+            if len(self.rx) > MAX_WORLD_LINE and b"\n" not in self.rx:
+                raise BridgeError("world server sent an oversized message")
         line, _, remainder = self.rx.partition(b"\n")
         self.rx = bytearray(remainder)
-        return json.loads(line.decode("utf-8"))
+        return self._decode_message(line)
 
     def poll(self) -> list[dict[str, Any]]:
         if self.sock is None:
             raise BridgeError("world server is not connected")
         messages: list[dict[str, Any]] = []
-        while True:
-            try:
-                chunk = self.sock.recv(4096)
-            except BlockingIOError:
-                break
-            if not chunk:
-                raise BridgeError("world server disconnected")
-            self.rx.extend(chunk)
+        self.sock.setblocking(False)
+        try:
+            # Bound each poll even when the peer can fill the socket faster
+            # than the bridge can read it.
+            for _ in range(16):
+                try:
+                    chunk = self.sock.recv(MAX_WORLD_LINE)
+                except (BlockingIOError, ssl.SSLWantReadError):
+                    break
+                if not chunk:
+                    raise BridgeError("world server disconnected")
+                self.rx.extend(chunk)
+        finally:
+            self.sock.settimeout(2)
         while b"\n" in self.rx:
             line, _, remainder = self.rx.partition(b"\n")
             self.rx = bytearray(remainder)
             if line:
-                message = json.loads(line.decode("utf-8"))
+                message = self._decode_message(line)
                 messages.append(message)
                 self._apply_message(message)
+        if len(self.rx) > MAX_WORLD_LINE:
+            raise BridgeError("world server sent an oversized message")
         return messages
 
     def _apply_message(self, message: dict[str, Any]) -> None:
@@ -363,6 +416,11 @@ class WorldConnection:
                 p["playerId"]: p for p in message.get("players", [])
                 if p.get("playerId") != self.player_id and p.get("online", True)
             }
+        elif kind in ("link_waiting", "link_ready") and (
+            not self.link_join_requested
+            or message.get("requestId") not in (None, self.link_request_id)
+        ):
+            return
         elif kind == "link_waiting":
             self.link_join_requested = True
             self.link_waiting = True
@@ -376,6 +434,10 @@ class WorldConnection:
             self.link_player_count = int(message["playerCount"])
             self.link_frames.clear()
             self.link_failed = False
+            self.link_ending = False
+            self.link_last_frame = 0
+            self.link_tx_cursor = 0
+            self.link_rx_cursor = 0
             self.link_tx_frames = 0
             self.link_rx_frames = 0
             self.link_rx_total_frames = 0
@@ -391,18 +453,17 @@ class WorldConnection:
             )
         elif kind == "link_frame":
             if message.get("sessionId") == self.link_session_id:
+                if message.get("seq") != self.link_last_frame + 1:
+                    raise BridgeError("world server sent Cable Club frames out of order")
                 if len(self.link_frames) >= MAX_PENDING_LINK_FRAMES:
                     raise BridgeError("incoming Cable Club frame queue overflow")
+                self.link_last_frame += 1
                 self.link_frames.append(message)
         elif kind == "link_end":
             if message.get("sessionId") == self.link_session_id:
-                self.link_join_requested = False
-                self.link_waiting = False
-                self.link_session_id = None
-                self.link_slot = None
-                self.link_player_count = 0
-                self.link_frames.clear()
-                self.link_failed = True
+                # The other ROM can close after consuming its final CLOSE
+                # command while our copy of that command is still queued.
+                self.link_ending = True
                 print(f"Cable Club session ended: {message.get('reason', 'link closed')}.")
         elif kind in ("link_left", "link_frame_ack"):
             pass
@@ -412,7 +473,8 @@ class WorldConnection:
     def request_link(self, link_type: int) -> None:
         if self.link_join_requested or self.link_session_id is not None:
             return
-        self._send({"type": "link_join", "linkType": link_type})
+        self.link_request_id += 1
+        self._send({"type": "link_join", "linkType": link_type, "requestId": self.link_request_id})
         self.link_join_requested = True
         self.link_waiting = True
         self.link_type = link_type
@@ -428,9 +490,10 @@ class WorldConnection:
         })
 
     def leave_link(self) -> None:
-        if self.link_join_requested or self.link_session_id is not None:
+        if not self.link_ending and (self.link_join_requested or self.link_session_id is not None):
             self._send({"type": "link_leave"})
         self.link_join_requested = False
+        self.link_ending = False
         self.link_waiting = False
         self.link_session_id = None
         self.link_type = None
@@ -438,14 +501,21 @@ class WorldConnection:
         self.link_player_count = 0
         self.link_frames.clear()
 
+    @staticmethod
+    def move_fields(state: tuple[int, ...]) -> dict[str, int]:
+        return {
+            "mapGroup": state[3], "mapNum": state[4],
+            "x": state[5], "y": state[6], "facing": state[2],
+            "flags": state[7] & NETPLAY_STATE_FLAGS,
+        }
+
     def send_move(self, state: tuple[int, ...]) -> None:
         self.move_sequence += 1
         if self.move_sequence > 0x7FFFFFFF:
             self.move_sequence = 1
         self._send({
             "type": "move", "seq": self.move_sequence,
-            "mapGroup": state[3], "mapNum": state[4],
-            "x": state[5], "y": state[6], "facing": state[2],
+            **self.move_fields(state),
         })
 
     def heartbeat_if_due(self) -> None:
@@ -457,8 +527,6 @@ class WorldConnection:
     def close(self) -> None:
         if self.sock is not None:
             try:
-                if self.link_join_requested or self.link_session_id is not None:
-                    self._send({"type": "link_leave"})
                 self._send({"type": "leave"})
             except OSError:
                 pass
@@ -489,7 +557,7 @@ def encode_player(player: dict[str, Any] | None) -> bytes:
         int(player.get("mapNum", 0)) & 0xFF,
         int(player.get("x", 0)) & 0xFF,
         int(player.get("y", 0)) & 0xFF,
-        0,
+        int(player.get("flags", 0)) & NETPLAY_STATE_FLAGS,
         player_hash(str(player.get("playerId", ""))),
     )
 
@@ -523,11 +591,10 @@ def publish_remote_states(gdb: GDBRemote, mailbox_address: int,
     magic, version, size, local_seq, remote_seq = MAILBOX_HEADER.unpack(header)
     if magic != MAILBOX_MAGIC or version != MAILBOX_VERSION or size != MAILBOX_SIZE:
         raise BridgeError("FireRed mailbox signature/version/size does not match this bridge")
-    if remote_seq & 1:
-        remote_seq += 1
+    remote_seq = (remote_seq + (remote_seq & 1)) & 0xFFFFFFFF
     gdb.write_memory(mailbox_address + REMOTE_SEQUENCE_OFFSET, struct.pack("<I", remote_seq + 1))
     gdb.write_memory(mailbox_address + REMOTE_STATES_OFFSET, b"".join(states))
-    gdb.write_memory(mailbox_address + REMOTE_SEQUENCE_OFFSET, struct.pack("<I", remote_seq + 2))
+    gdb.write_memory(mailbox_address + REMOTE_SEQUENCE_OFFSET, struct.pack("<I", (remote_seq + 2) & 0xFFFFFFFF))
     return slots
 
 
@@ -552,11 +619,26 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
     # any stale server session before matching this new Cable Club activity.
     if world.link_generation is None:
         world.link_generation = session_generation
+        if game_flags & LINK_GAME_JOIN_REQUESTED and world.link_session_id is None and (
+            bridge_flags & LINK_BRIDGE_SESSION_READY or tx_write != 0 or rx_read != 0
+        ):
+            world.link_failed = True
     elif session_generation != world.link_generation:
         if world.link_join_requested or world.link_session_id is not None:
             world.leave_link()
         world.link_failed = False
         world.link_generation = session_generation
+
+    # Save-states restore the ring cursors along with the ROM. The server's
+    # sequence and the bridge's copy are still live and cannot be rolled back.
+    if world.link_session_id is not None and (
+        tx_read != world.link_tx_cursor
+        or rx_write != world.link_rx_cursor
+        or not 0 <= tx_write - tx_read <= LINK_QUEUE_CAPACITY
+        or not 0 <= rx_write - rx_read <= LINK_QUEUE_CAPACITY
+    ):
+        world.leave_link()
+        world.link_failed = True
 
     # The bridge is the sole writer of bridgeFlags and the player assignment.
     if not bridge_flags & LINK_BRIDGE_CONNECTED:
@@ -574,7 +656,13 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
             | LINK_BRIDGE_SESSION_READY
             | LINK_BRIDGE_SESSION_FAILED
         )
-        gdb.write_memory(mailbox_address + 18, b"\xFF\x00")
+        if (player_slot, player_count) != (0xFF, 0):
+            gdb.write_memory(mailbox_address + 18, b"\xFF\x00")
+    elif world.link_ending and not world.link_frames and rx_write == rx_read:
+        world.leave_link()
+        world.link_failed = True
+        bridge_flags &= ~(LINK_BRIDGE_WAITING | LINK_BRIDGE_SESSION_READY)
+        bridge_flags |= LINK_BRIDGE_SESSION_FAILED
     elif world.link_failed:
         bridge_flags &= ~(LINK_BRIDGE_WAITING | LINK_BRIDGE_SESSION_READY)
         bridge_flags |= LINK_BRIDGE_SESSION_FAILED
@@ -588,10 +676,11 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
             world.request_link(requested_link_type)
 
         if world.link_session_id is not None and world.link_slot is not None:
-            gdb.write_memory(
-                mailbox_address + 18,
-                bytes((world.link_slot & 0xFF, world.link_player_count & 0xFF)),
-            )
+            if (player_slot, player_count) != (world.link_slot, world.link_player_count):
+                gdb.write_memory(
+                    mailbox_address + 18,
+                    bytes((world.link_slot, world.link_player_count)),
+                )
             bridge_flags &= ~LINK_BRIDGE_WAITING
             bridge_flags |= LINK_BRIDGE_SESSION_READY
         elif world.link_waiting:
@@ -602,27 +691,20 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
 
     # Drain game-produced frames to the world server. TCP preserves order; the
     # server reassembles the same frame sequence from every participant.
-    if world.link_session_id is not None:
-        while tx_read < tx_write:
-            packet_address = (
-                mailbox_address
-                + LINK_TX_OFFSET
-                + (tx_read % LINK_QUEUE_CAPACITY) * LINK_TX_PACKET.size
-            )
-            words = LINK_TX_PACKET.unpack(
-                gdb.read_memory(packet_address, LINK_TX_PACKET.size)
-            )
-            # Every successfully published TX ring entry is one consecutive
-            # FireRed frame; the ring read counter therefore supplies its seq.
-            world.send_link_frame(world.link_session_id, tx_read + 1, list(words))
-            world.link_tx_frames = getattr(world, "link_tx_frames", 0) + 1
-            tx_command_counts = getattr(world, "link_tx_commands", None)
-            if tx_command_counts is None:
-                tx_command_counts = {}
-                world.link_tx_commands = tx_command_counts
-            increment_link_command_count(tx_command_counts, words[0])
-            tx_read += 1
+    if world.link_session_id is not None and not world.link_ending:
+        tx_limit = min(tx_write, world.link_last_frame + LINK_SEND_WINDOW)
+        while tx_read < tx_limit:
+            ring_slot = tx_read % LINK_QUEUE_CAPACITY
+            count = min(tx_limit - tx_read, LINK_QUEUE_CAPACITY - ring_slot)
+            packet_address = mailbox_address + LINK_TX_OFFSET + ring_slot * LINK_TX_PACKET.size
+            packets = gdb.read_memory(packet_address, count * LINK_TX_PACKET.size)
+            for words in LINK_TX_PACKET.iter_unpack(packets):
+                world.send_link_frame(world.link_session_id, tx_read + 1, list(words))
+                world.link_tx_frames += 1
+                increment_link_command_count(world.link_tx_commands, words[0])
+                tx_read += 1
             gdb.write_memory(mailbox_address + 24, struct.pack("<I", tx_read))
+            world.link_tx_cursor = tx_read
 
     # Publish complete cable frames from the server into the ROM's receive ring.
     while world.link_frames and rx_write - rx_read < LINK_QUEUE_CAPACITY:
@@ -644,9 +726,6 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
         if rx_command_counts is None or len(rx_command_counts) != 4:
             rx_command_counts = [{} for _ in range(4)]
             world.link_rx_commands = rx_command_counts
-        for slot in range(frame_players):
-            increment_link_command_count(rx_command_counts[slot], commands[slot][0])
-
         flattened: list[int] = []
         for slot in range(4):
             words = commands[slot] if slot < frame_players else [0] * 8
@@ -656,6 +735,8 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
                 if not isinstance(word, int) or not 0 <= word <= 0xFFFF:
                     raise BridgeError("world server sent a command word outside the GBA range")
                 flattened.append(word)
+        for slot in range(frame_players):
+            increment_link_command_count(rx_command_counts[slot], commands[slot][0])
         # FireRed's physical cable receiver only queues a completed transfer
         # when at least one player sent a non-zero command word.
         if not any(flattened):
@@ -673,6 +754,7 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
         gdb.write_memory(packet_address, packet)
         rx_write += 1
         gdb.write_memory(mailbox_address + 28, struct.pack("<I", rx_write))
+        world.link_rx_cursor = rx_write
         # Only dequeue the network frame after the EWRAM ring accepted it.
         world.link_frames.pop(0)
         world.link_rx_frames = getattr(world, "link_rx_frames", 0) + 1
@@ -687,12 +769,12 @@ def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[i
     if magic != MAILBOX_MAGIC or version != MAILBOX_VERSION or size != MAILBOX_SIZE:
         raise MailboxNotReady("FireRed mailbox not initialized; waiting for the overworld")
     if local_seq & 1:
-        return local_seq, (0,) * 9
+        raise MailboxBusy("FireRed is publishing its current trainer state")
     state = PLAYER_STATE.unpack_from(data, LOCAL_STATE_OFFSET)
     # Re-read the sequence to avoid forwarding a partially updated local record.
     sequence_after = struct.unpack("<I", gdb.read_memory(mailbox_address + 8, 4))[0]
     if local_seq != sequence_after or sequence_after & 1:
-        return sequence_after, (0,) * 9
+        raise MailboxBusy("FireRed trainer state changed during the mailbox read")
     # The ROM sets this reserved bit only after its current local trainer
     # sprite exists. Ignore an active record restored from an older save-state.
     if not state[0] or not (state[7] & LOCAL_STATE_READY):
@@ -707,12 +789,23 @@ def run(args: argparse.Namespace) -> None:
     print(f"FireRed link mailbox: 0x{link_mailbox_address:08X} ({LINK_MAILBOX_SIZE} bytes)")
     print(f"mGBA GDB: {args.gdb_host}:{args.gdb_port}")
     print(f"World server: {args.world_host}:{args.world_port} / {args.world}")
+    tls = ssl.create_default_context(cafile=args.tls_ca) if args.tls or args.tls_ca else None
+    if tls is not None:
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    join_code = args.join_code_file.read_text(encoding="utf-8-sig").strip() if args.join_code_file else None
+    if join_code == "":
+        raise BridgeError("join code file is empty")
 
-    def make_world(link_failed: bool = False) -> WorldConnection:
+    def make_world(state: tuple[int, ...], link_failed: bool) -> WorldConnection:
         connection = WorldConnection(args.world_host, args.world_port, args.world,
-                                     args.trainer_name, args.gender, Path(args.identity_file))
+                                     args.trainer_name, args.gender, Path(args.identity_file),
+                                     tls=tls, join_code=join_code)
         connection.link_failed = link_failed
-        connection.connect()
+        try:
+            connection.connect(state)
+        except (OSError, BridgeError, ValueError):
+            connection.close()
+            raise
         print(f"Connected to world as {args.trainer_name!r}; identity saved locally.")
         return connection
 
@@ -729,6 +822,8 @@ def run(args: argparse.Namespace) -> None:
     last_remote_publish = 0.0
     last_snapshot = 0.0
     last_mailbox_wait_notice = 0.0
+    next_world_attempt = 0.0
+    next_move = 0.0
     pending_link_failure = False
 
     def release_world_presence() -> None:
@@ -763,7 +858,10 @@ def run(args: argparse.Namespace) -> None:
                     last_local_sequence = -1
                     last_local_state = None
                     last_remote_publish = 0.0
-                except OSError:
+                except (OSError, GDBError):
+                    if gdb is not None:
+                        gdb.close()
+                        gdb = None
                     release_world_presence()
                     time.sleep(1.0)
                     continue
@@ -771,6 +869,9 @@ def run(args: argparse.Namespace) -> None:
             try:
                 try:
                     local_sequence, local_state = read_local_state(gdb, mailbox_address)
+                except MailboxBusy:
+                    time.sleep(args.poll_interval)
+                    continue
                 except MailboxNotReady as error:
                     release_world_presence()
                     last_local_sequence = -1
@@ -804,14 +905,19 @@ def run(args: argparse.Namespace) -> None:
             # Only now, with a live emulator and an active trainer, join the
             # world and make this player visible to other clients.
             if world is None:
-                while True:
-                    try:
-                        world = make_world(link_failed=pending_link_failure)
-                        pending_link_failure = False
-                        break
-                    except OSError as error:
-                        print(f"World server is not reachable yet: {error}; retrying in 2 seconds.", file=sys.stderr)
-                        time.sleep(2.0)
+                now = time.monotonic()
+                if now < next_world_attempt:
+                    time.sleep(max(0.1, args.poll_interval))
+                    continue
+                try:
+                    world = make_world(local_state, link_failed=pending_link_failure)
+                    pending_link_failure = False
+                    last_local_state = local_state
+                    next_move = 0.0
+                except (OSError, BridgeError, ValueError) as error:
+                    print(f"World connection issue: {error}; retrying in 2 seconds.", file=sys.stderr)
+                    next_world_attempt = time.monotonic() + 2.0
+                    continue
 
             now = time.monotonic()
             try:
@@ -821,15 +927,17 @@ def run(args: argparse.Namespace) -> None:
                     world._send({"type": "snapshot"})
                     last_snapshot = now
 
-                if local_snapshot_changed(local_sequence, last_local_sequence,
-                                          local_state, last_local_state):
+                if now >= next_move and local_snapshot_changed(
+                    local_sequence, last_local_sequence, local_state, last_local_state
+                ):
                     last_local_sequence = local_sequence
                     if local_state != last_local_state:
                         world.send_move(local_state)
                         last_local_state = local_state
+                        next_move = time.monotonic() + MOVE_INTERVAL
 
                 signature = tuple(sorted(
-                    (pid, p.get("mapGroup"), p.get("mapNum"), p.get("x"), p.get("y"), p.get("facing"), p.get("gender"))
+                    (pid, p.get("mapGroup"), p.get("mapNum"), p.get("x"), p.get("y"), p.get("facing"), p.get("gender"), p.get("flags"))
                     for pid, p in world.players.items()
                 ))
                 if signature != last_remote_signature or now - last_remote_publish >= 1.0:
@@ -863,7 +971,12 @@ def run(args: argparse.Namespace) -> None:
                     )
                     world.link_last_diag = now
                 time.sleep(max(0.01, args.poll_interval))
-            except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
+            except GDBError as error:
+                print(f"mGBA bridge issue: {error}", file=sys.stderr)
+                release_world_presence()
+                gdb.close()
+                gdb = None
+            except (OSError, BridgeError, ValueError) as error:
                 print(f"World/GDB bridge issue: {error}", file=sys.stderr)
                 release_world_presence()
                 time.sleep(0.5)
@@ -886,10 +999,13 @@ def main() -> None:
     parser.add_argument("--world-host", default="127.0.0.1")
     parser.add_argument("--world-port", type=int, default=8765)
     parser.add_argument("--world", default="kanto")
+    parser.add_argument("--tls", action="store_true", help="verify the world server using the system trust store")
+    parser.add_argument("--tls-ca", help="verify the world server using this PEM certificate or CA")
+    parser.add_argument("--join-code-file", type=Path, help="local text file containing the server join code")
     parser.add_argument("--trainer-name", required=True)
     parser.add_argument("--gender", type=int, choices=(0, 1), default=0)
     parser.add_argument("--identity-file", default=str(Path.home() / ".firered-netplay-identity.json"))
-    parser.add_argument("--poll-interval", type=float, default=0.1)
+    parser.add_argument("--poll-interval", type=float, default=0.02)
     args = parser.parse_args()
     if not args.map_file and (
         args.mailbox_address is None or args.link_mailbox_address is None

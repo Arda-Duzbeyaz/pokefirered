@@ -17,6 +17,7 @@ import json
 import re
 import secrets
 import sqlite3
+import ssl
 import time
 import uuid
 from dataclasses import dataclass
@@ -38,6 +39,9 @@ LINK_TYPE_PLAYER_COUNTS = {
     0x2255: 4,  # LINKTYPE_MULTI_BATTLE
 }
 LINK_COMMAND_WORDS = 8
+LINK_FRAME_WINDOW = 64
+LINK_PROGRESS_TIMEOUT = 8.0
+WRITE_TIMEOUT = 5.0
 WORLD_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
@@ -57,6 +61,9 @@ class ClientSession:
     writer: asyncio.StreamWriter
     last_seq: int = 0
     last_update_at: float = 0.0
+    last_link_session_id: str | None = None
+    state_flags: int = 0
+    link_request_id: int | None = None
 
 
 @dataclass
@@ -68,6 +75,7 @@ class LinkSession:
     slots: dict[str, int]
     last_sequences: dict[str, int]
     frame_buffers: dict[int, dict[str, list[int]]]
+    last_progress_at: float
     next_frame_sequence: int = 1
 
 
@@ -75,11 +83,13 @@ class WorldServer:
     """Persistent player records with live, per-world presence."""
 
     def __init__(self, database: str | Path = "kanto-world.sqlite3",
-                 heartbeat_timeout: float = CLIENT_HEARTBEAT_TIMEOUT_SECONDS):
+                 heartbeat_timeout: float = CLIENT_HEARTBEAT_TIMEOUT_SECONDS,
+                 join_code: str | None = None):
         if heartbeat_timeout <= 0:
             raise ValueError("heartbeat_timeout must be positive")
         self.database = str(database)
         self.heartbeat_timeout = heartbeat_timeout
+        self.join_code = join_code
         self.db = sqlite3.connect(self.database)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -101,6 +111,8 @@ class WorldServer:
         # itself or changes either player's save.
         self.battle_sessions: dict[str, dict[str, Any]] = {}
         self.listener: asyncio.AbstractServer | None = None
+        self.link_monitor: asyncio.Task | None = None
+        self.client_tasks: set[asyncio.Task] = set()
 
     def _create_schema(self) -> None:
         self.db.execute(
@@ -124,10 +136,13 @@ class WorldServer:
         )
         self.db.commit()
 
-    async def start(self, host: str = "127.0.0.1", port: int = 8765) -> tuple[str, int]:
+    async def start(self, host: str = "127.0.0.1", port: int = 8765,
+                    tls: ssl.SSLContext | None = None) -> tuple[str, int]:
         self.listener = await asyncio.start_server(
-            self._handle_client, host, port, limit=MAX_LINE_BYTES + 1
+            self._handle_client, host, port, limit=MAX_LINE_BYTES + 1, ssl=tls,
+            **({"ssl_handshake_timeout": 5} if tls else {}),
         )
+        self.link_monitor = asyncio.create_task(self._monitor_link_progress())
         socket = self.listener.sockets[0]
         address = socket.getsockname()
         return str(address[0]), int(address[1])
@@ -137,12 +152,26 @@ class WorldServer:
             self.listener.close()
             await self.listener.wait_closed()
             self.listener = None
-        writers = [session.writer for session in self.sessions.values()]
-        for writer in writers:
-            writer.close()
-        if writers:
-            await asyncio.gather(*(w.wait_closed() for w in writers), return_exceptions=True)
+        if self.link_monitor is not None:
+            self.link_monitor.cancel()
+            await asyncio.gather(self.link_monitor, return_exceptions=True)
+            self.link_monitor = None
+        for session in self.sessions.values():
+            session.writer.close()
+        tasks = tuple(self.client_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self.db.close()
+
+    async def _monitor_link_progress(self) -> None:
+        while True:
+            await asyncio.sleep(0.25)
+            now = time.monotonic()
+            for link in tuple(self.link_sessions.values()):
+                if now - link.last_progress_at >= LINK_PROGRESS_TIMEOUT:
+                    await self._end_link_session(link.session_id, "link_progress_timeout")
 
     @staticmethod
     def _integer(value: Any, minimum: int, maximum: int, field: str) -> int:
@@ -177,10 +206,23 @@ class WorldServer:
             raise ProtocolError("invalid_message", "message must be a JSON object")
         return message
 
-    async def _send(self, writer: asyncio.StreamWriter, message: dict[str, Any]) -> None:
+    @staticmethod
+    def _write(writer: asyncio.StreamWriter, message: dict[str, Any]) -> None:
         payload = json.dumps(message, separators=(",", ":"), ensure_ascii=True).encode("utf-8") + b"\n"
         writer.write(payload)
-        await writer.drain()
+
+
+    @staticmethod
+    async def _drain(writer: asyncio.StreamWriter) -> None:
+        try:
+            await asyncio.wait_for(writer.drain(), timeout=WRITE_TIMEOUT)
+        except (asyncio.TimeoutError, ConnectionError):
+            writer.close()
+            raise
+
+    async def _send(self, writer: asyncio.StreamWriter, message: dict[str, Any]) -> None:
+        self._write(writer, message)
+        await self._drain(writer)
 
     async def _broadcast(
         self,
@@ -200,7 +242,9 @@ class WorldServer:
             )
 
     def _public_player(self, row: sqlite3.Row) -> dict[str, Any]:
+        session = self.sessions.get(row["player_id"])
         return {
+            "flags": session.state_flags if session else 0,
             "playerId": row["player_id"],
             "name": row["trainer_name"],
             "gender": row["gender"],
@@ -219,12 +263,43 @@ class WorldServer:
         ).fetchall()
         return [self._public_player(row) for row in rows]
 
+    def _parse_position(self, state: dict[str, Any]) -> tuple[int, int, int, int, int, int]:
+        return (
+            self._integer(state.get("mapGroup"), 0, 255, "mapGroup"),
+            self._integer(state.get("mapNum"), 0, 255, "mapNum"),
+            self._integer(state.get("x"), 0, 255, "x"),
+            self._integer(state.get("y"), 0, 255, "y"),
+            self._integer(state.get("facing"), 1, 4, "facing"),
+            self._integer(state.get("flags", 0), 0, 7, "flags") & 6,
+        )
+
+    def _update_position(self, session: ClientSession, position: tuple[int, int, int, int, int, int]) -> None:
+        map_group, map_num, x, y, facing, flags = position
+        self.db.execute(
+            """UPDATE players SET map_group = ?, map_num = ?, x = ?, y = ?, facing = ?,
+               last_seen = ? WHERE player_id = ?""",
+            (map_group, map_num, x, y, facing, int(time.time()), session.player_id),
+        )
+        session.state_flags = flags
+
     def _join(self, hello: dict[str, Any], writer: asyncio.StreamWriter) -> tuple[ClientSession, str, str]:
         if hello.get("protocol") != PROTOCOL_VERSION:
             raise ProtocolError("protocol_mismatch", f"server requires protocol {PROTOCOL_VERSION}")
         world_id = hello.get("world", "kanto")
         if not isinstance(world_id, str) or not WORLD_RE.fullmatch(world_id):
             raise ProtocolError("invalid_world", "world must be 1-32 letters, digits, underscores or hyphens")
+
+        if self.join_code is not None:
+            supplied = hello.get("joinCode")
+            if not isinstance(supplied, str) or not hmac.compare_digest(
+                supplied.encode("utf-8"), self.join_code.encode("utf-8")
+            ):
+                raise ProtocolError("access_denied", "this world server requires its join code")
+
+        initial_state = hello.get("initialState")
+        if initial_state is not None and not isinstance(initial_state, dict):
+            raise ProtocolError("invalid_field", "initialState must be an object")
+        initial_position = self._parse_position(initial_state) if initial_state is not None else None
 
         player_id = hello.get("playerId")
         resume_token = hello.get("resumeToken")
@@ -269,12 +344,16 @@ class WorldServer:
         else:
             raise ProtocolError("invalid_resume", "send both playerId and resumeToken, or neither")
 
-        self.db.commit()
         session = ClientSession(player_id, world_id, name, gender, writer)
+        if initial_position is not None:
+            self._update_position(session, initial_position)
+        self.db.commit()
         self.sessions[player_id] = session
         return session, resume_token, world_id
 
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        self.client_tasks.add(task)
         session: ClientSession | None = None
         try:
             raw = await asyncio.wait_for(reader.readline(), timeout=10)
@@ -307,18 +386,22 @@ class WorldServer:
         except ProtocolError as error:
             try:
                 await self._send(writer, {"type": "error", "code": error.code, "message": error.message})
-            except (ConnectionError, asyncio.CancelledError):
+            except (ConnectionError, asyncio.TimeoutError, asyncio.CancelledError):
                 pass
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, ValueError):
             pass
         finally:
-            if session is not None:
-                await self._leave(session)
-            writer.close()
             try:
-                await writer.wait_closed()
-            except ConnectionError:
-                pass
+                if session is not None:
+                    await self._leave(session)
+            finally:
+                writer.close()
+                try:
+                    await asyncio.wait_for(writer.wait_closed(), timeout=WRITE_TIMEOUT)
+                except (ConnectionError, asyncio.TimeoutError):
+                    pass
+                finally:
+                    self.client_tasks.discard(task)
 
     def _player_by_id(self, player_id: str) -> dict[str, Any]:
         row = self.db.execute("SELECT * FROM players WHERE player_id = ?", (player_id,)).fetchone()
@@ -330,6 +413,9 @@ class WorldServer:
             return
         for player_id in link.player_ids:
             self.player_link_sessions.pop(player_id, None)
+            peer = self.sessions.get(player_id)
+            if peer is not None:
+                peer.last_link_session_id = session_id
         notification = {
             "type": "link_end",
             "sessionId": session_id,
@@ -366,6 +452,10 @@ class WorldServer:
         if any(session.player_id in waiting for waiting in self.link_waiting.values()):
             raise ProtocolError("already_waiting", "leave the current matchmaking queue before joining another")
 
+        request_id = message.get("requestId")
+        session.link_request_id = (
+            self._integer(request_id, 1, 2**31 - 1, "requestId") if request_id is not None else None
+        )
         key = (session.world_id, link_type)
         waiting = self.link_waiting.setdefault(key, [])
 
@@ -373,6 +463,7 @@ class WorldServer:
         if len(waiting) < required_players:
             await self._send(session.writer, {
                 "type": "link_waiting",
+                "requestId": session.link_request_id,
                 "linkType": link_type,
                 "requiredPlayers": required_players,
                 "waitingPlayers": len(waiting),
@@ -401,36 +492,44 @@ class WorldServer:
             slots=slots,
             last_sequences={player_id: 0 for player_id in player_ids},
             frame_buffers={},
+            last_progress_at=time.monotonic(),
         )
         self.link_sessions[session_id] = link
         for player_id in player_ids:
             self.player_link_sessions[player_id] = session_id
 
         players = [self._player_by_id(player_id) for player_id in player_ids]
+        writers = []
         for player_id in player_ids:
             peer = self.sessions[player_id]
-            await self._send(peer.writer, {
+            writers.append(peer.writer)
+            self._write(peer.writer, {
                 "type": "link_ready",
+                "requestId": peer.link_request_id,
                 "sessionId": session_id,
                 "linkType": link_type,
                 "playerSlot": slots[player_id],
                 "playerCount": required_players,
                 "players": players,
             })
+        await asyncio.gather(*(self._drain(writer) for writer in writers), return_exceptions=True)
 
     async def _handle_link_frame(self, session: ClientSession, message: dict[str, Any]) -> None:
         session_id = message.get("sessionId")
+        if isinstance(session_id, str) and session_id == session.last_link_session_id:
+            # A peer can close while cable packets for that session are in flight.
+            return
         if not isinstance(session_id, str) or self.player_link_sessions.get(session.player_id) != session_id:
             raise ProtocolError("link_session_required", "join a matching Cable Club session before sending link data")
-        link = self.link_sessions.get(session_id)
-        if link is None or session.player_id not in link.slots:
-            raise ProtocolError("link_session_ended", "the Cable Club session is no longer active")
+        link = self.link_sessions[session_id]
 
         sequence = self._integer(message.get("seq"), 1, 2**31 - 1, "seq")
-        if sequence <= link.last_sequences[session.player_id]:
-            raise ProtocolError("stale_link_sequence", "link frame sequence must increase")
-        if sequence > link.next_frame_sequence + 63:
-            raise ProtocolError("link_frame_window_exceeded", "a player is too far ahead of the other Cable Club participants")
+        if sequence != link.last_sequences[session.player_id] + 1:
+            await self._end_link_session(session_id, "link_sequence_mismatch")
+            return
+        if sequence >= link.next_frame_sequence + LINK_FRAME_WINDOW:
+            await self._end_link_session(session_id, "link_frame_window_exceeded")
+            return
 
         words = message.get("words")
         if not isinstance(words, list) or len(words) != LINK_COMMAND_WORDS:
@@ -443,41 +542,31 @@ class WorldServer:
         link.last_sequences[session.player_id] = sequence
         frame = link.frame_buffers.setdefault(sequence, {})
         frame[session.player_id] = checked_words
-        await self._send(session.writer, {
+        self._write(session.writer, {
             "type": "link_frame_ack",
             "sessionId": session_id,
             "seq": sequence,
         })
 
-        # Reassemble each emulated serial frame in player-slot order. The GBA
-        # link protocol transfers all connected players' words together, so a
-        # receiver must never see one peer's word paired with another frame.
-        while all(
-            player_id in link.frame_buffers.get(link.next_frame_sequence, {})
-            for player_id in link.player_ids
-        ):
-            frame_words = link.frame_buffers.pop(link.next_frame_sequence)
-            commands = [[0] * LINK_COMMAND_WORDS for _ in link.player_ids]
-            for player_id, player_words in frame_words.items():
-                commands[link.slots[player_id]] = player_words
+        # Queue the complete frame on every socket before yielding. Concurrent
+        # client handlers must not observe a removed frame and its old sequence.
+        frame = link.frame_buffers.get(link.next_frame_sequence, {})
+        recipients = [session.writer]
+        if len(frame) == len(link.player_ids):
             outgoing = {
                 "type": "link_frame",
                 "sessionId": session_id,
                 "seq": link.next_frame_sequence,
                 "playerCount": len(link.player_ids),
-                "commands": commands,
+                "commands": [frame[player_id] for player_id in link.player_ids],
             }
-            recipients = [
-                self.sessions[player_id].writer
-                for player_id in link.player_ids
-                if player_id in self.sessions
-            ]
-            if recipients:
-                await asyncio.gather(
-                    *(self._send(writer, outgoing) for writer in recipients),
-                    return_exceptions=True,
-                )
+            del link.frame_buffers[link.next_frame_sequence]
             link.next_frame_sequence += 1
+            link.last_progress_at = time.monotonic()
+            recipients = [self.sessions[player_id].writer for player_id in link.player_ids]
+            for writer in recipients:
+                self._write(writer, outgoing)
+        await asyncio.gather(*(self._drain(writer) for writer in recipients), return_exceptions=True)
 
     async def _expire_battle_invitations(self) -> None:
         now = time.time()
@@ -623,16 +712,7 @@ class WorldServer:
         if session.last_update_at and now - session.last_update_at < 0.025:
             raise ProtocolError("rate_limited", "movement updates are limited to 40 per second")
 
-        map_group = self._integer(message.get("mapGroup"), 0, 255, "mapGroup")
-        map_num = self._integer(message.get("mapNum"), 0, 255, "mapNum")
-        x = self._integer(message.get("x"), 0, 255, "x")
-        y = self._integer(message.get("y"), 0, 255, "y")
-        facing = self._integer(message.get("facing"), 1, 4, "facing")
-        self.db.execute(
-            """UPDATE players SET map_group = ?, map_num = ?, x = ?, y = ?, facing = ?,
-               last_seen = ? WHERE player_id = ?""",
-            (map_group, map_num, x, y, facing, int(time.time()), session.player_id),
-        )
+        self._update_position(session, self._parse_position(message))
         self.db.commit()
         session.last_seq = sequence
         session.last_update_at = now
@@ -648,13 +728,13 @@ class WorldServer:
     async def _leave(self, session: ClientSession) -> None:
         if self.sessions.get(session.player_id) is not session:
             return
-        await self._leave_link(session.player_id, "player_disconnected")
         self.sessions.pop(session.player_id, None)
         self.db.execute(
             "UPDATE players SET online = 0, last_seen = ? WHERE player_id = ?",
             (int(time.time()), session.player_id),
         )
         self.db.commit()
+        await self._leave_link(session.player_id, "player_disconnected")
         # Cancel pending invitations involving a player who left.
         for battle_id, battle in list(self.battle_sessions.items()):
             if battle["status"] != "pending" or session.player_id not in (battle["challenger"], battle["target"]):
@@ -670,26 +750,41 @@ class WorldServer:
         )
 
 
-async def _run_server(host: str, port: int, database: str) -> None:
-    server = WorldServer(database)
-    address = await server.start(host, port)
-    print(f"Kanto multiplayer prototype listening on {address[0]}:{address[1]}")
-    print(f"SQLite database: {Path(database).resolve()}")
-    assert server.listener is not None
+async def _run_server(args: argparse.Namespace) -> None:
+    tls = None
+    if args.tls_cert is not None:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_cert_chain(args.tls_cert, args.tls_key)
+    join_code = args.join_code_file.read_text(encoding="utf-8-sig").strip() if args.join_code_file else None
+    if join_code == "":
+        raise ValueError("join code file is empty")
+    server = WorldServer(args.db, join_code=join_code)
     try:
-        async with server.listener:
-            await server.listener.serve_forever()
+        address = await server.start(args.host, args.port, tls=tls)
+        print(f"FireRed world server listening on {address[0]}:{address[1]} "
+              f"({'TLS' if tls else 'TCP'})")
+        assert server.listener is not None
+        await server.listener.serve_forever()
     finally:
         await server.close()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost only)")
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--db", default="kanto-world.sqlite3")
+    parser.add_argument("--tls-cert", type=Path, help="PEM certificate chain for remote clients")
+    parser.add_argument("--tls-key", type=Path, help="PEM private key for the server certificate")
+    parser.add_argument("--join-code-file", type=Path, help="require the shared code in this local text file")
     args = parser.parse_args()
-    asyncio.run(_run_server(args.host, args.port, args.db))
+    if (args.tls_cert is None) != (args.tls_key is None):
+        parser.error("provide both --tls-cert and --tls-key")
+    try:
+        asyncio.run(_run_server(args))
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

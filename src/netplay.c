@@ -61,8 +61,7 @@ void Netplay_Init(void)
 {
     u8 i;
 
-    /* Initialise EWRAM-backed avatar tracking at runtime. The EWRAM linker
-     * segment is NOLOAD, so non-zero C initializers are not applied at boot. */
+    /* The EWRAM linker segment is NOLOAD. Initialise the avatar slots here. */
     Overworld_ResetNetplayTrainerTracking();
 
     gNetplayMailbox.magic = 0;
@@ -120,10 +119,17 @@ static void PublishLocalPlayerState(void)
     s8 mapGroup, mapNum;
 
     memset(&state, 0, sizeof(state));
-    if (gSaveBlock1Ptr != NULL && gPlayerAvatar.objectEventId < OBJECT_EVENTS_COUNT)
+    if (IsLinkOpen() || gFieldLinkPlayerCount != 0)
+    {
+        state = sLastPublishedState;
+        if (state.active)
+            state.reserved = NETPLAY_PLAYER_STATE_READY | NETPLAY_PLAYER_STATE_LINK;
+    }
+    else if (gSaveBlock1Ptr != NULL && gPlayerAvatar.objectEventId < OBJECT_EVENTS_COUNT)
     {
         playerObject = &gObjectEvents[gPlayerAvatar.objectEventId];
-        if (playerObject->active && playerObject->spriteId < MAX_SPRITES)
+        if (playerObject->active && playerObject->isPlayer && playerObject->spriteId < MAX_SPRITES
+            && gSprites[playerObject->spriteId].inUse)
         {
             mapGroup = gSaveBlock1Ptr->location.mapGroup;
             mapNum = gSaveBlock1Ptr->location.mapNum;
@@ -141,6 +147,8 @@ static void PublishLocalPlayerState(void)
                 state.x = (u8)x;
                 state.y = (u8)y;
                 state.reserved = NETPLAY_PLAYER_STATE_READY;
+                if (gPlayerAvatar.flags & PLAYER_AVATAR_FLAG_DASH)
+                    state.reserved |= NETPLAY_PLAYER_STATE_RUNNING;
             }
         }
     }
@@ -237,7 +245,8 @@ static void UpdateRemotePlayerSprites(void)
     u8 i;
     u8 localMapGroup, localMapNum;
 
-    if (!sNetplayBridgeAlive || sNetplayAvatarSpawnDelay != 0
+    if (IsLinkOpen() || gFieldLinkPlayerCount != 0
+        || !sNetplayBridgeAlive || sNetplayAvatarSpawnDelay != 0
         || gSaveBlock1Ptr == NULL
         || gPlayerAvatar.objectEventId >= OBJECT_EVENTS_COUNT
         || !gObjectEvents[gPlayerAvatar.objectEventId].active
@@ -260,12 +269,8 @@ static void UpdateRemotePlayerSprites(void)
             continue;
         }
 
-        if (remote->gender > 1)
-            continue;
-        if (remote->facing < DIR_SOUTH || remote->facing > DIR_EAST)
-            continue;
-
-        Overworld_UpdateNetplayTrainer(i, remote->x, remote->y, remote->gender, remote->facing);
+        Overworld_UpdateNetplayTrainer(i, remote->x, remote->y, remote->gender, remote->facing,
+                                       remote->reserved, remote->playerIdHash);
     }
 }
 
@@ -323,9 +328,16 @@ void Netplay_LinkEnd(void)
     gNetplayLinkMailbox.rxReadSequence = 0;
 }
 
+bool8 Netplay_LinkHasFailed(void)
+{
+    return !sNetplayBridgeAlive || (gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_SESSION_FAILED);
+}
+
 bool8 Netplay_LinkGetSession(u8 *localId, u8 *playerCount)
 {
-    if (gNetplayLinkMailbox.magic != NETPLAY_LINK_MAILBOX_MAGIC
+    UpdateBridgeLiveness();
+    if (Netplay_LinkHasFailed()
+        || gNetplayLinkMailbox.magic != NETPLAY_LINK_MAILBOX_MAGIC
         || gNetplayLinkMailbox.version != NETPLAY_LINK_MAILBOX_VERSION
         || !(gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_SESSION_READY))
         return FALSE;
@@ -362,7 +374,7 @@ bool8 Netplay_LinkPopFrame(struct NetplayLinkRxPacket *frame)
     u32 writeSequence = gNetplayLinkMailbox.rxWriteSequence;
     volatile const struct NetplayLinkRxPacket *packet;
 
-    if (readSequence == writeSequence)
+    if (readSequence == writeSequence || writeSequence - readSequence > NETPLAY_LINK_QUEUE_CAPACITY)
         return FALSE;
 
     packet = &gNetplayLinkMailbox.rx[readSequence % NETPLAY_LINK_QUEUE_CAPACITY];
@@ -389,7 +401,8 @@ void Netplay_Update(void)
         || gNetplayLinkMailbox.version != NETPLAY_LINK_MAILBOX_VERSION)
         Netplay_Init();
 
-    UpdateBridgeLiveness();
+    if (!(gNetplayLinkMailbox.gameFlags & NETPLAY_LINK_GAME_JOIN_REQUESTED))
+        UpdateBridgeLiveness();
     if (sNetplayBridgeAlive && sNetplayAvatarSpawnDelay > 0)
         sNetplayAvatarSpawnDelay--;
 

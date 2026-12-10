@@ -26,9 +26,13 @@ Movement update:
 
 `facing` follows FireRed's direction constants: 1=south, 2=north, 3=west,
 4=east. The server persists map group, map number, coordinates, facing and
-trainer identity. It does not store Pokémon, inventory or story progress.
+trainer identity. An updated bridge includes `initialState` in `hello`,
+using the movement fields without `seq`, so a resumed trainer appears at the
+emulator's current location. `flags` is optional on both messages. Only
+running and native-link activity are relayed. The live local trainer flag
+stays within the emulator mailbox. It does not store Pokémon, inventory or story progress.
 
-## ROM/desktop mailbox v2
+## ROM/desktop mailbox v4
 
 The GBA ROM and desktop bridge share a 64-byte little-endian structure in
 EWRAM. The linker map exports the symbol `gNetplayMailbox`; the bridge resolves
@@ -37,7 +41,7 @@ its address from the map file. The mailbox layout is:
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 4 | Magic `0x4B4E544F` |
-| 4 | 2 | Version (`2`) |
+| 4 | 2 | Version (`4`) |
 | 6 | 2 | Structure size (`64`) |
 | 8 | 4 | Local sequence counter |
 | 12 | 4 | Remote sequence counter |
@@ -57,7 +61,7 @@ Each 12-byte trainer state is:
 | 4 | 1 | Map number |
 | 5 | 1 | X tile |
 | 6 | 1 | Y tile |
-| 7 | 1 | Reserved |
+| 7 | 1 | Flags. Bit 0 marks a live local trainer, bit 1 marks running, and bit 2 marks a trainer using native link. |
 | 8 | 4 | Player ID hash |
 
 The ROM publishes local state with an odd/even sequence counter: odd while a
@@ -116,23 +120,36 @@ players have accepted.
 ## Native Cable Club link transport (experimental)
 
 The separate ROM link mailbox `gNetplayLinkMailbox` uses magic
-`0x4B4C4E54`, version 3 and a size of 1320 bytes. The header is 40 bytes,
+`0x4B4C4E54`, version 5 and a size of 1320 bytes. The header is 40 bytes,
 followed by 16 transmit packets of eight little-endian u16 words and 16
 receive packets of four players' eight-word commands. Each ring uses
 separate producer/consumer counters. A session generation counter changes
 when the ROM opens a new link activity. Both mailbox symbols must be
 resolved from the same ROM build's linker map.
 
-A bridge sends `link_join` with an integer `linkType`. The server matches
+A bridge sends `link_join` with an integer `linkType` and a per-connection
+`requestId` echoed in `link_waiting` and `link_ready`. The server matches
 players from the same world and link type, sends `link_waiting` until the
 required count is met, and sends `link_ready` with sessionId, playerSlot,
 playerCount and players. Supported types are 0x1111, 0x1122, 0x1133 (trade),
 0x2211, 0x2233, 0x2244 (two-player battles), and 0x2255 (four-player multi
 battle). Each participant sends `link_frame` with sessionId, seq (starting
 at 1) and eight unsigned 16-bit words; the server acknowledges and relays
-complete frames in player-slot order. `link_leave` or a disconnect ends
-the session; peers receive `link_end`. The bridge marks the ROM session
-failed on network loss. This is independent from overworld presence.
+complete frames in player-slot order. Frames must be consecutive. The bridge
+keeps at most 16 unassembled outgoing frames in flight per player. The ROM
+retains unsent commands while the bridge catches up and may skip idle
+transfers. Both queues keep producer and consumer cursors separate. The bridge
+aborts a session if a save-state rewinds its mailbox cursors.
+
+For timed Cable Club matchmaking, the game shows the matched player count
+before the leader confirms. The leader sends FireRed's native link-type
+command to begin player-data exchange. The receiving games stay on the
+lobby screen until that command arrives.
+
+A leave, disconnect, sequence error, or eight seconds without an assembled
+frame ends the cable session. Peers receive `link_end`. The bridge delivers
+queued commands before signalling the end, including native close commands
+already queued by the server. This leaves the overworld session available.
 
 The invitation broker and Cable Club matchmaking are not yet connected:
 accepting an invitation does not open the Cable Club or reserve a peer.

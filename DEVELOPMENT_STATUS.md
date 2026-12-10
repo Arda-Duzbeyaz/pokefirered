@@ -7,6 +7,28 @@ This branch consolidates `multiplayer/phase-2-link-sessions` (8a54579c)
 and `multiplayer/online-foundation` (4ef8184e); both original branches
 are retained. The common history contains the GDB resume/diagnostic fixes.
 
+## Current branch milestone
+
+- The ARM build passes with presence mailbox v4 and cable mailbox v5. Their
+  sizes and addresses remain 64 bytes at `0x020397E8` and 1320 bytes at
+  `0x02039828`.
+- Two headless mGBA 0.10.5 cores with separate saves, real GDB bridges and a
+  TLS world server rendered both trainers. Walking into the stationary
+  trainer stopped on the adjacent tile. The original build allowed the
+  moving trainer through the same occupied tile.
+- Under the same two-core setup, the original cable adapter reported
+  a send queue overflow during player-data exchange. The updated adapter
+  waits for leader confirmation, forwards both player-data blocks and
+  trainer cards, and applies backpressure without dropping native commands.
+  Both cores entered the native two-player Colosseum after the exchange.
+- The host suite exercises concurrent cable frames, sequence gaps, stalled
+  games, initial trainer positions, reconnect, and authenticated TLS.
+- Build packages include a verified delta against the exact baseline ROM
+  build. The checksums identify both required input and expected output.
+- The two-core harness started Cable Club matchmaking at the native script
+  step after the save prompt. Full receptionist-to-results play, trading,
+  and a test across separate internet connections are pending.
+
 ## Verified baseline
 
 - The owner confirmed two independent mGBA instances connect to the same

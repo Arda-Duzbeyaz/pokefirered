@@ -4,16 +4,25 @@ This is a development test using mGBA 0.10.x. It is not yet the finished
 standalone Windows application. Each player runs their own FireRed game and
 local save; the small server only relays online trainer presence and position.
 
-## What is in the build package
+## Prepare the game and bridge
 
-Keep these together after extracting the GitHub Actions artifact:
+Extract the `firered-multiplayer-kit` artifact into a normal folder. It includes
+the Python server and bridge, Windows launchers, a linker map, and a patch.
 
-- `pokefirered_modern.gba` — the modified FireRed ROM.
-- `pokefirered_modern.map` — linker map used by the bridge to find the ROM mailbox.
-- `netplay/` — Python server, mGBA bridge, and Windows PowerShell helpers.
+1. Use an existing multiplayer baseline build from commit
+   `841dfaf2fed5d76c992b148b695dd350b2cd6e08`. Rename your copy `baseline.gba`.
+   In PowerShell, compare `Get-FileHash -Algorithm SHA256 baseline.gba` with
+   the baseline entry in `rom-checksums.txt`.
+2. With xdelta3 installed, run
+   `xdelta3 -d -s baseline.gba firered-multiplayer.xdelta pokefirered_modern.gba`.
+   Compare the resulting game's hash with the second entry in the checksum
+   file.
+3. If your baseline hash differs, build the current branch instead. Follow the
+   [toolchain setup](INSTALL.md), run `make -j2 firered_modern`, then use the
+   `.gba` and `.map` from that build together with `netplay/`.
 
-Install Python 3.10 or newer and mGBA 0.10.x. The server and bridge use only
-Python's standard library; no `pip install` is required.
+Install Python 3.10 or newer and mGBA 0.10.x. The Python scripts use the
+standard library.
 
 ## First test: one PC, two game instances
 
