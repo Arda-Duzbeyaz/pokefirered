@@ -556,7 +556,7 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(sequence, 2)
         self.assertEqual(local[0], 0)  # An old active record without READY is ignored.
 
-        PLAYER_STATE.pack_into(mailbox, 16, 1, 0, 4, 1, 2, 10, 11, LOCAL_STATE_READY, 0)
+        PLAYER_STATE.pack_into(gdb.data, 16, 1, 0, 4, 1, 2, 10, 11, LOCAL_STATE_READY, 0)
         sequence, local = read_local_state(gdb, base)
         self.assertEqual(sequence, 2)
         self.assertEqual(local[:7], (1, 0, 4, 1, 2, 10, 11))
