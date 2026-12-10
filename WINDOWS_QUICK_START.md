@@ -47,8 +47,8 @@ save. Enable its GDB server on port `2346`, then run:
 ```
 
 The helper gives each trainer/port a separate identity file. The current ROM
-supports two remote trainer slots, so the first world supports up to three
-players total (you plus two friends).
+supports three remote trainer slots, so the first world supports up to four
+players total (you plus three friends).
 
 ## Separate computers on the same trusted LAN
 
