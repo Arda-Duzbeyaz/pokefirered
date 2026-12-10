@@ -32,7 +32,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: firered-multiplayer-build-${{ github.ref }}
@@ -45,6 +45,68 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
+      - name: Install multiplayer overlay from uploaded ZIP
+        shell: bash
+        run: |
+          PATCH_ZIP="tools/firered-multiplayer-integration-patch.zip"
+          if [ ! -f "$PATCH_ZIP" ]; then
+            echo "No uploaded overlay archive found at $PATCH_ZIP; continuing with the current branch contents."
+            exit 0
+          fi
+
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then
+            echo "Overlay extraction/commit is restricted to a branch push."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          archive = Path("tools/firered-multiplayer-integration-patch.zip")
+          allowed = {
+              ".gitignore",
+              "DEVELOPMENT_STATUS.md",
+              "MULTIPLAYER_PATCH_README.md",
+              "include/netplay.h",
+              "include/overworld.h",
+              "netplay/INTEGRATION_PLAN.md",
+              "netplay/PROTOCOL.md",
+              "netplay/README.md",
+              "netplay/arm_smoke.sh",
+              "netplay/gdb_bridge.py",
+              "netplay/server.py",
+              "netplay/test_gdb_bridge.py",
+              "netplay/test_server.py",
+              "src/netplay.c",
+              "src/overworld.c",
+          }
+
+          with ZipFile(archive) as bundle:
+              names = set(bundle.namelist())
+              missing = allowed - names
+              if missing:
+                  raise SystemExit("Overlay ZIP is missing required files: " + ", ".join(sorted(missing)))
+
+              for name in sorted(allowed):
+                  path = Path(name)
+                  if path.is_absolute() or ".." in path.parts:
+                      raise SystemExit(f"Unsafe path in overlay allowlist: {name}")
+                  target = Path(".") / path
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(bundle.read(name))
+                  print(f"Installed {name}")
+          PY
+
+          git rm -- "$PATCH_ZIP"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- .gitignore DEVELOPMENT_STATUS.md MULTIPLAYER_PATCH_README.md include/netplay.h include/overworld.h netplay/ src/netplay.c src/overworld.c
+          if ! git diff --cached --quiet; then
+            git commit -m "Add FireRed multiplayer prototype source overlay"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
 
       - name: Install build dependencies
         run: |
@@ -89,7 +151,7 @@ jobs:
           import re
           from pathlib import Path
           text = Path("pokefirered_modern.map").read_text(errors="replace")
-          match = re.search(r"^\s*0x([0-9a-fA-F]{8})\s+gNetplayMailbox\b", text, re.MULTILINE)
+          match = re.search(r"^\\s*0x([0-9a-fA-F]{8})\\s+gNetplayMailbox\\b", text, re.MULTILINE)
           if not match:
               raise SystemExit("gNetplayMailbox was not found in the linker map")
           address = int(match.group(1), 16)
