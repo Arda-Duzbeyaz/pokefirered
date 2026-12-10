@@ -57,6 +57,33 @@ supports three remote trainer slots, so the first world supports up to four
 players total (you plus three friends). All players must use byte-identical
 copies of this ROM build, but each must keep their own save file.
 
+## Test native Cable Club battles and trades
+
+This phase-two build includes an experimental transport for FireRed's existing
+Cable Club link protocol. It does not replace the original battle or trade
+rules.
+
+1. Keep the single world-server window running.
+2. Keep both mGBA instances and both bridge windows running.
+3. In each game, go upstairs in a Pokémon Center and enter the Cable Club.
+4. For the first test, have both players choose the same **Single Battle**
+   option. Do not start a four-player Multi Battle yet.
+5. Watch both bridge windows. A successful match prints
+   `Cable Club session ready: slot 1/2` on one player and `slot 2/2` on the
+   other.
+6. Complete the normal in-game link handshake and check whether the battle
+   starts and finishes correctly.
+7. After that test, repeat with both players choosing **Trade**.
+
+If a bridge says it is waiting, the other player has not yet requested the same
+Cable Club activity. If one player disconnects during a battle or trade, that
+link session is aborted; reconnect to the world and enter the Cable Club again.
+The overworld presence connection is separate and can reconnect.
+
+The link transport is still experimental. If a battle or trade hangs or shows a
+link error, send screenshots of both bridge windows and both game screens.
+Do not use the public internet for this test.
+
 ## Separate computers on the same trusted LAN
 
 On the host PC, start the server so it listens on the LAN interface:
