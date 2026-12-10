@@ -479,6 +479,120 @@ def publish_remote_states(gdb: GDBRemote, mailbox_address: int,
     return slots
 
 
+def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConnection) -> None:
+    header = gdb.read_memory(mailbox_address, LINK_MAILBOX_HEADER.size)
+    (
+        magic, version, size, game_flags, bridge_flags, requested_link_type,
+        player_slot, player_count, tx_write, tx_read, rx_write, rx_read,
+        next_frame_sequence,
+    ) = LINK_MAILBOX_HEADER.unpack(header)
+    if (
+        magic != LINK_MAILBOX_MAGIC
+        or version != LINK_MAILBOX_VERSION
+        or size != LINK_MAILBOX_SIZE
+    ):
+        raise MailboxNotReady("FireRed link mailbox not initialized; waiting for the overworld")
+
+    if world.sock is None:
+        return
+
+    # The bridge is the sole writer of bridgeFlags and the player assignment.
+    if not bridge_flags & LINK_BRIDGE_CONNECTED:
+        bridge_flags |= LINK_BRIDGE_CONNECTED
+
+    if not game_flags & LINK_GAME_JOIN_REQUESTED:
+        if world.link_join_requested or world.link_session_id is not None:
+            world.leave_link()
+        world.link_failed = False
+        bridge_flags &= ~(
+            LINK_BRIDGE_WAITING
+            | LINK_BRIDGE_SESSION_READY
+            | LINK_BRIDGE_SESSION_FAILED
+        )
+        gdb.write_memory(mailbox_address + 18, b"\xFF\x00")
+    elif world.link_failed:
+        bridge_flags &= ~(LINK_BRIDGE_WAITING | LINK_BRIDGE_SESSION_READY)
+        bridge_flags |= LINK_BRIDGE_SESSION_FAILED
+    else:
+        if not world.link_join_requested and world.link_session_id is None:
+            bridge_flags &= ~(
+                LINK_BRIDGE_WAITING
+                | LINK_BRIDGE_SESSION_READY
+                | LINK_BRIDGE_SESSION_FAILED
+            )
+            world.request_link(requested_link_type)
+
+        if world.link_session_id is not None and world.link_slot is not None:
+            gdb.write_memory(
+                mailbox_address + 18,
+                bytes((world.link_slot & 0xFF, world.link_player_count & 0xFF)),
+            )
+            bridge_flags &= ~LINK_BRIDGE_WAITING
+            bridge_flags |= LINK_BRIDGE_SESSION_READY
+        elif world.link_waiting:
+            bridge_flags &= ~LINK_BRIDGE_SESSION_READY
+            bridge_flags |= LINK_BRIDGE_WAITING
+
+    gdb.write_memory(mailbox_address + 12, struct.pack("<I", bridge_flags))
+
+    # Drain game-produced frames to the world server. TCP preserves order; the
+    # server reassembles the same frame sequence from every participant.
+    if world.link_session_id is not None:
+        while tx_read < tx_write:
+            packet_address = (
+                mailbox_address
+                + LINK_TX_OFFSET
+                + (tx_read % LINK_QUEUE_CAPACITY) * LINK_TX_PACKET.size
+            )
+            packet = LINK_TX_PACKET.unpack(
+                gdb.read_memory(packet_address, LINK_TX_PACKET.size)
+            )
+            sequence, *words = packet
+            world.send_link_frame(world.link_session_id, sequence, list(words))
+            tx_read += 1
+            gdb.write_memory(mailbox_address + 24, struct.pack("<I", tx_read))
+
+    # Publish complete cable frames from the server into the ROM's receive ring.
+    while world.link_frames and rx_write - rx_read < LINK_QUEUE_CAPACITY:
+        frame = world.link_frames[0]
+        if frame.get("sessionId") != world.link_session_id:
+            world.link_frames.pop(0)
+            continue
+        commands = frame.get("commands")
+        frame_players = int(frame.get("playerCount", 0))
+        if (
+            not isinstance(commands, list)
+            or frame_players < 2
+            or frame_players > 4
+            or len(commands) != frame_players
+        ):
+            raise BridgeError("world server sent an invalid Cable Club frame")
+        flattened: list[int] = []
+        for slot in range(4):
+            words = commands[slot] if slot < frame_players else [0] * 8
+            if not isinstance(words, list) or len(words) != 8:
+                raise BridgeError("world server sent a malformed player command frame")
+            for word in words:
+                if not isinstance(word, int) or not 0 <= word <= 0xFFFF:
+                    raise BridgeError("world server sent a command word outside the GBA range")
+                flattened.append(word)
+        world.link_frames.pop(0)
+        # FireRed's physical cable receiver only queues a completed transfer
+        # when at least one player sent a non-zero command word.
+        if not any(flattened):
+            continue
+        sequence = int(frame.get("seq", 0))
+        packet = LINK_RX_PACKET.pack(sequence, *flattened)
+        packet_address = (
+            mailbox_address
+            + LINK_RX_OFFSET
+            + (rx_write % LINK_QUEUE_CAPACITY) * LINK_RX_PACKET.size
+        )
+        gdb.write_memory(packet_address, packet)
+        rx_write += 1
+        gdb.write_memory(mailbox_address + 28, struct.pack("<I", rx_write))
+
+
 def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[int, ...]]:
     data = gdb.read_memory(mailbox_address, MAILBOX_SIZE)
     magic, version, size, local_seq, remote_seq = MAILBOX_HEADER.unpack_from(data)
@@ -496,7 +610,9 @@ def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[i
 
 def run(args: argparse.Namespace) -> None:
     mailbox_address = args.mailbox_address or parse_map_symbol(args.map_file)
+    link_mailbox_address = args.link_mailbox_address or parse_map_symbol(args.map_file, "gNetplayLinkMailbox")
     print(f"FireRed mailbox: 0x{mailbox_address:08X} ({MAILBOX_SIZE} bytes)")
+    print(f"FireRed link mailbox: 0x{link_mailbox_address:08X} ({LINK_MAILBOX_SIZE} bytes)")
     print(f"mGBA GDB: {args.gdb_host}:{args.gdb_port}")
     print(f"World server: {args.world_host}:{args.world_port} / {args.world}")
 
@@ -605,6 +721,8 @@ def run(args: argparse.Namespace) -> None:
                                                      world.player_id, slot_map)
                     last_remote_signature = signature
                     last_remote_publish = now
+
+                process_link_mailbox(gdb, link_mailbox_address, world)
                 time.sleep(max(0.01, args.poll_interval))
             except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
                 print(f"mGBA bridge issue: {error}", file=sys.stderr)
@@ -624,6 +742,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map-file", help="FireRed GNU ld map file containing gNetplayMailbox")
     parser.add_argument("--mailbox-address", type=lambda value: int(value, 0), help="override mailbox address from map file")
+    parser.add_argument("--link-mailbox-address", type=lambda value: int(value, 0), help="override link mailbox address from map file")
     parser.add_argument("--gdb-host", default="127.0.0.1")
     parser.add_argument("--gdb-port", type=int, default=2345)
     parser.add_argument("--world-host", default="127.0.0.1")
