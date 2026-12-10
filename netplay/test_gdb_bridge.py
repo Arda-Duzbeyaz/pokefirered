@@ -9,6 +9,7 @@ from pathlib import Path
 
 from gdb_bridge import (
     MAILBOX_HEADER, MAILBOX_MAGIC, MAILBOX_SIZE, MAILBOX_VERSION, REMOTE_PLAYER_COUNT,
+    MailboxNotReady,
     PLAYER_STATE, GDBRemote, assign_remote_slots, checksum, encode_packet,
     encode_player, local_snapshot_changed, parse_map_symbol, player_hash, publish_remote_states,
     read_local_state, WorldConnection,
@@ -223,6 +224,14 @@ class GDBBridgeTests(unittest.TestCase):
             path.write_text(" 0x08001000                gNetplayMailbox\n", encoding="utf-8")
             with self.assertRaises(Exception):
                 parse_map_symbol(path)
+
+    def test_uninitialized_mailbox_is_retryable(self):
+        class FakeGDB:
+            def read_memory(self, address, size):
+                return bytes(size)
+
+        with self.assertRaises(MailboxNotReady):
+            read_local_state(FakeGDB(), 0x02000000)
 
     def test_mailbox_and_player_record_sizes_are_stable(self):
         self.assertEqual(MAILBOX_HEADER.size, 16)
