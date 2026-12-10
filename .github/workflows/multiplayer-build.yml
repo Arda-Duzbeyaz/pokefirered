@@ -166,5 +166,11 @@ jobs:
           path: |
             pokefirered_modern.gba
             pokefirered_modern.map
+            WINDOWS_QUICK_START.md
+            netplay/server.py
+            netplay/gdb_bridge.py
+            netplay/start-server.ps1
+            netplay/start-bridge.ps1
+            netplay/README.md
           if-no-files-found: error
           retention-days: 14
