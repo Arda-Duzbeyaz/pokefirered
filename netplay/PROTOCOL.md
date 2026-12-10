@@ -76,3 +76,39 @@ Protocol against a GDB server bound to `127.0.0.1`. It only issues `m` (read
 memory) and `M` (write memory) commands to the EWRAM mailbox. The final Windows
 application is intended to embed the mGBA core and use its in-process bus API
 instead of exposing a GDB port.
+
+## Battle invitation negotiation (server-side foundation)
+
+The world server supports explicit, expiring battle invitations. These messages
+only negotiate consent; they do not yet connect FireRed's native link-battle
+transport or start a battle in the ROM.
+
+Challenge:
+
+```json
+{"type":"battle_challenge","targetPlayerId":"<online-player-id>"}
+```
+
+The challenger receives `battle_challenge_sent`; the target receives
+`battle_invite` with a `battleId`, challenger summary, and 30-second expiry.
+
+Accept or decline (only the invited target may respond):
+
+```json
+{"type":"battle_response","battleId":"<battle-id>","accept":true}
+```
+
+A declined invitation produces `battle_declined` for the challenger and
+`battle_response_ack` for the target. An accepted invitation produces
+`battle_negotiated` for both participants. The current response explicitly
+marks the battle transport as `not_yet_attached`: this is an invitation/session
+broker milestone, not a playable battle yet. The challenger may cancel a
+pending invitation with `battle_cancel`. Pending invitations are cancelled
+when either participant disconnects. A trainer can participate in only one
+pending invitation at a time.
+
+The next battle milestone is to connect this negotiated session to FireRed's
+native link-battle state machine through a transport adapter, with battle
+payload framing, sequencing, timeout, and disconnect recovery. The ROM must
+not enter battle until the native link handshake is implemented and both
+players have accepted.
