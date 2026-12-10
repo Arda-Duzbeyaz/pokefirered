@@ -362,6 +362,37 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(received, [b""])
 
+    def test_gdb_remote_resume_sends_continue_before_memory_reads(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        host, port = listener.getsockname()
+
+        def fake_stub():
+            conn, _ = listener.accept()
+            try:
+                request = read_packet(conn, acknowledge=False)
+                self.assertEqual(request, b"c")
+                conn.sendall(b"+")
+                request = read_packet(conn)
+                self.assertEqual(request, b"m2000000,4")
+                conn.sendall(b"+" + encode_packet(b"01020304"))
+                self.assertEqual(conn.recv(1), b"+")
+            finally:
+                conn.close()
+                listener.close()
+
+        thread = threading.Thread(target=fake_stub, daemon=True)
+        thread.start()
+        client = GDBRemote(host, port)
+        try:
+            client.resume()
+            self.assertEqual(client.read_memory(0x02000000, 4), b"\\x01\\x02\\x03\\x04")
+        finally:
+            client.close()
+        thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+
     def test_gdb_remote_memory_read_round_trip(self):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
