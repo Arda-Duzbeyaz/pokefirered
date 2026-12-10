@@ -110,7 +110,7 @@ jobs:
                   target.parent.mkdir(parents=True, exist_ok=True)
                   target.write_bytes(bundle.read(files[name]))
                   print(f"Installed {name}")
-
+          PY
 
           git rm -- "$PATCH_ZIP"
           git config user.name "github-actions[bot]"
