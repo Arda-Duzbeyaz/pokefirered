@@ -848,7 +848,7 @@ def run(args: argparse.Namespace) -> None:
                         f"({world.link_rx_frames} non-empty, "
                         f"{world.link_rx_idle_frames} idle skipped; "
                         f"pending {world.link_rx_pending}), "
-                        f"server_queue={len(world.link_frames)}."
+                        f"bridge_queue={len(world.link_frames)}."
                     )
                     tx_command_counts = getattr(world, "link_tx_commands", {})
                     rx_command_counts = getattr(world, "link_rx_commands", [{} for _ in range(4)])
