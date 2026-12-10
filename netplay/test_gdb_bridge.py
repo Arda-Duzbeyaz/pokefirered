@@ -318,6 +318,70 @@ class GDBBridgeTests(unittest.TestCase):
         )
         self.assertEqual(gdb.data[18:20], b"\xFF\x00")
 
+    def test_new_rom_session_generation_replaces_old_server_session(self):
+        class FakeGDB:
+            def __init__(self, base):
+                self.base = base
+                self.data = bytearray(LINK_MAILBOX_SIZE)
+                LINK_MAILBOX_HEADER.pack_into(
+                    self.data, 0,
+                    LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
+                    LINK_GAME_JOIN_REQUESTED,
+                    LINK_BRIDGE_CONNECTED | LINK_BRIDGE_SESSION_READY,
+                    0x2244, 0, 2, 0, 0, 0, 0, 2,
+                )
+
+            def read_memory(self, address, size):
+                start = address - self.base
+                return bytes(self.data[start:start + size])
+
+            def write_memory(self, address, data):
+                start = address - self.base
+                self.data[start:start + len(data)] = data
+
+        class FakeWorld:
+            def __init__(self):
+                self.sock = object()
+                self.link_join_requested = True
+                self.link_waiting = False
+                self.link_session_id = "old-session"
+                self.link_type = 0x2233
+                self.link_slot = 0
+                self.link_player_count = 2
+                self.link_frames = []
+                self.link_failed = False
+                self.link_generation = 1
+                self.left = 0
+                self.requested = []
+
+            def leave_link(self):
+                self.left += 1
+                self.link_join_requested = False
+                self.link_session_id = None
+                self.link_slot = None
+                self.link_player_count = 0
+                self.link_frames.clear()
+
+            def request_link(self, link_type):
+                self.requested.append(link_type)
+                self.link_join_requested = True
+                self.link_waiting = True
+                self.link_type = link_type
+
+        base = 0x02020000
+        gdb = FakeGDB(base)
+        world = FakeWorld()
+        process_link_mailbox(gdb, base, world)
+
+        self.assertEqual(world.left, 1)
+        self.assertEqual(world.link_generation, 2)
+        self.assertEqual(world.requested, [0x2244])
+        bridge_flags = struct.unpack_from("<I", gdb.data, 12)[0]
+        self.assertEqual(
+            bridge_flags,
+            LINK_BRIDGE_CONNECTED | LINK_BRIDGE_WAITING,
+        )
+
     def test_world_reconnect_marks_an_active_cable_club_session_failed(self):
         class FakeGDB:
             def __init__(self, base):
