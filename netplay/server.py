@@ -356,11 +356,11 @@ class WorldServer:
             raise ProtocolError("unsupported_link_type", f"FireRed link type 0x{link_type:04X} is not supported")
         if session.player_id in self.player_link_sessions:
             raise ProtocolError("already_in_link_session", "leave the current link session before joining another")
+        if any(session.player_id in waiting for waiting in self.link_waiting.values()):
+            raise ProtocolError("already_waiting", "leave the current matchmaking queue before joining another")
 
         key = (session.world_id, link_type)
         waiting = self.link_waiting.setdefault(key, [])
-        if session.player_id in waiting:
-            raise ProtocolError("already_waiting", "this trainer is already waiting for a link partner")
 
         waiting.append(session.player_id)
         if len(waiting) < required_players:
