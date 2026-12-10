@@ -32,6 +32,10 @@ class BridgeError(RuntimeError):
     pass
 
 
+class MailboxNotReady(BridgeError):
+    """The ROM has not published its mailbox yet; keep the GDB session alive."""
+
+
 def checksum(payload: bytes) -> int:
     return sum(payload) & 0xFF
 
@@ -373,7 +377,7 @@ def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[i
     data = gdb.read_memory(mailbox_address, MAILBOX_SIZE)
     magic, version, size, local_seq, remote_seq = MAILBOX_HEADER.unpack_from(data)
     if magic != MAILBOX_MAGIC or version != MAILBOX_VERSION or size != MAILBOX_SIZE:
-        raise BridgeError("FireRed mailbox not initialized; wait until the player enters the overworld")
+        raise MailboxNotReady("FireRed mailbox not initialized; waiting for the overworld")
     if local_seq & 1:
         return local_seq, (0,) * 9
     state = PLAYER_STATE.unpack_from(data, LOCAL_STATE_OFFSET)
@@ -412,6 +416,7 @@ def run(args: argparse.Namespace) -> None:
     last_remote_signature: tuple[Any, ...] | None = None
     last_remote_publish = 0.0
     last_snapshot = 0.0
+    last_mailbox_wait_notice = 0.0
 
     try:
         while True:
@@ -451,7 +456,18 @@ def run(args: argparse.Namespace) -> None:
                     continue
 
             try:
-                local_sequence, local_state = read_local_state(gdb, mailbox_address)
+                try:
+                    local_sequence, local_state = read_local_state(gdb, mailbox_address)
+                except MailboxNotReady as error:
+                    # The ROM can be connected before the overworld callback has
+                    # initialized EWRAM. This is a normal startup condition, not a
+                    # broken GDB session: keep this TCP connection and retry.
+                    if now - last_mailbox_wait_notice >= 5.0:
+                        print(f"Waiting for FireRed mailbox: {error}", file=sys.stderr)
+                        last_mailbox_wait_notice = now
+                    time.sleep(max(0.1, args.poll_interval))
+                    continue
+
                 if local_snapshot_changed(local_sequence, last_local_sequence,
                                           local_state, last_local_state):
                     last_local_sequence = local_sequence
