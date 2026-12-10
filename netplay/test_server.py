@@ -208,36 +208,55 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(first_ready["players"]), 2)
 
-    async def test_link_packet_is_relayed_to_partner_and_acked_to_sender(self):
+    async def test_link_frame_waits_for_all_players_and_broadcasts_slot_order(self):
         first = await self.connect("ASH")
         second = await self.connect("MISTY")
         await read_message(first[0])
-        first_ready, _ = await self._join_link_session(first, second)
+        first_ready, second_ready = await self._join_link_session(first, second)
         session_id = first_ready["sessionId"]
 
-        words = [0x2222, 0x1133, 1, 2, 3, 4, 5, 6]
+        first_words = [0x2222, 0x1133, 1, 2, 3, 4, 5, 6]
         first[1].write(json.dumps({
-            "type": "link_packet",
+            "type": "link_frame",
             "sessionId": session_id,
             "seq": 1,
-            "words": words,
-        }).encode("utf-8") + b"\n")
+            "words": first_words,
+        }).encode("utf-8") + b"\\n")
         await first[1].drain()
+        first_ack = await read_message(first[0])
+        self.assertEqual(first_ack["type"], "link_frame_ack")
+        self.assertEqual(self.server.link_sessions[session_id].next_frame_sequence, 1)
+        self.assertEqual(
+            self.server.link_sessions[session_id].frame_buffers[1][first_ready["players"][first_ready["playerSlot"]]["playerId"]],
+            first_words,
+        )
 
-        relayed = await read_message(second[0])
-        ack = await read_message(first[0])
-        self.assertEqual(relayed, {
-            "type": "link_packet",
+        second_words = [0xCAFE, 0, 0, 0, 0, 0, 0, 0]
+        second[1].write(json.dumps({
+            "type": "link_frame",
             "sessionId": session_id,
             "seq": 1,
-            "senderSlot": first_ready["playerSlot"],
-            "words": words,
-        })
-        self.assertEqual(ack, {
-            "type": "link_ack",
+            "words": second_words,
+        }).encode("utf-8") + b"\\n")
+        await second[1].drain()
+
+        second_ack = await read_message(second[0])
+        first_frame = await read_message(first[0])
+        second_frame = await read_message(second[0])
+        self.assertEqual(second_ack["type"], "link_frame_ack")
+        expected_commands = [None, None]
+        expected_commands[first_ready["playerSlot"]] = first_words
+        expected_commands[second_ready["playerSlot"]] = second_words
+        expected = {
+            "type": "link_frame",
             "sessionId": session_id,
             "seq": 1,
-        })
+            "playerCount": 2,
+            "commands": expected_commands,
+        }
+        self.assertEqual(first_frame, expected)
+        self.assertEqual(second_frame, expected)
+        self.assertEqual(self.server.link_sessions[session_id].next_frame_sequence, 2)
 
     async def test_mismatched_link_types_do_not_pair_players(self):
         first = await self.connect("ASH")
