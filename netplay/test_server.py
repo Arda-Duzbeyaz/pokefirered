@@ -208,6 +208,16 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(first_ready["players"]), 2)
 
+    async def test_trade_center_connecting_link_type_matches_two_players(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+
+        first_ready, second_ready = await self._join_link_session(first, second, 0x1122)
+        self.assertEqual(first_ready["linkType"], 0x1122)
+        self.assertEqual(second_ready["linkType"], 0x1122)
+        self.assertEqual({first_ready["playerCount"], second_ready["playerCount"]}, {2})
+
     async def test_link_frame_waits_for_all_players_and_broadcasts_slot_order(self):
         first = await self.connect("ASH")
         second = await self.connect("MISTY")
