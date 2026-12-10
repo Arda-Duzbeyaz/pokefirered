@@ -66,6 +66,8 @@ class LinkSession:
     player_ids: tuple[str, ...]
     slots: dict[str, int]
     last_sequences: dict[str, int]
+    frame_buffers: dict[int, dict[str, list[int]]]
+    next_frame_sequence: int = 1
 
 
 class WorldServer:
@@ -393,6 +395,7 @@ class WorldServer:
             player_ids=player_ids,
             slots=slots,
             last_sequences={player_id: 0 for player_id in player_ids},
+            frame_buffers={},
         )
         self.link_sessions[session_id] = link
         for player_id in player_ids:
@@ -410,7 +413,7 @@ class WorldServer:
                 "players": players,
             })
 
-    async def _handle_link_packet(self, session: ClientSession, message: dict[str, Any]) -> None:
+    async def _handle_link_frame(self, session: ClientSession, message: dict[str, Any]) -> None:
         session_id = message.get("sessionId")
         if not isinstance(session_id, str) or self.player_link_sessions.get(session.player_id) != session_id:
             raise ProtocolError("link_session_required", "join a matching Cable Club session before sending link data")
@@ -420,38 +423,56 @@ class WorldServer:
 
         sequence = self._integer(message.get("seq"), 1, 2**31 - 1, "seq")
         if sequence <= link.last_sequences[session.player_id]:
-            raise ProtocolError("stale_link_sequence", "link packet sequence must increase")
+            raise ProtocolError("stale_link_sequence", "link frame sequence must increase")
+        if sequence > link.next_frame_sequence + 63:
+            raise ProtocolError("link_frame_window_exceeded", "a player is too far ahead of the other Cable Club participants")
+
         words = message.get("words")
         if not isinstance(words, list) or len(words) != LINK_COMMAND_WORDS:
-            raise ProtocolError("invalid_link_packet", f"link packet must contain exactly {LINK_COMMAND_WORDS} words")
+            raise ProtocolError("invalid_link_frame", f"link frame must contain exactly {LINK_COMMAND_WORDS} words")
         checked_words = [
             self._integer(word, 0, 0xFFFF, f"words[{index}]")
             for index, word in enumerate(words)
         ]
 
-        recipients = [
-            player_id for player_id in link.player_ids
-            if player_id != session.player_id
-        ]
-        if any(player_id not in self.sessions for player_id in recipients):
-            await self._end_link_session(session_id, "partner_disconnected")
-            raise ProtocolError("link_partner_disconnected", "a Cable Club partner disconnected")
-
         link.last_sequences[session.player_id] = sequence
-        packet = {
-            "type": "link_packet",
-            "sessionId": session_id,
-            "seq": sequence,
-            "senderSlot": link.slots[session.player_id],
-            "words": checked_words,
-        }
-        for player_id in recipients:
-            await self._send(self.sessions[player_id].writer, packet)
+        frame = link.frame_buffers.setdefault(sequence, {})
+        frame[session.player_id] = checked_words
         await self._send(session.writer, {
-            "type": "link_ack",
+            "type": "link_frame_ack",
             "sessionId": session_id,
             "seq": sequence,
         })
+
+        # Reassemble each emulated serial frame in player-slot order. The GBA
+        # link protocol transfers all connected players' words together, so a
+        # receiver must never see one peer's word paired with another frame.
+        while all(
+            player_id in link.frame_buffers.get(link.next_frame_sequence, {})
+            for player_id in link.player_ids
+        ):
+            frame_words = link.frame_buffers.pop(link.next_frame_sequence)
+            commands = [[0] * LINK_COMMAND_WORDS for _ in link.player_ids]
+            for player_id, player_words in frame_words.items():
+                commands[link.slots[player_id]] = player_words
+            outgoing = {
+                "type": "link_frame",
+                "sessionId": session_id,
+                "seq": link.next_frame_sequence,
+                "playerCount": len(link.player_ids),
+                "commands": commands,
+            }
+            recipients = [
+                self.sessions[player_id].writer
+                for player_id in link.player_ids
+                if player_id in self.sessions
+            ]
+            if recipients:
+                await asyncio.gather(
+                    *(self._send(writer, outgoing) for writer in recipients),
+                    return_exceptions=True,
+                )
+            link.next_frame_sequence += 1
 
     async def _handle_message(self, session: ClientSession, message: dict[str, Any]) -> bool:
         message_type = message.get("type")
@@ -468,8 +489,8 @@ class WorldServer:
         if message_type == "link_join":
             await self._handle_link_join(session, message)
             return True
-        if message_type == "link_packet":
-            await self._handle_link_packet(session, message)
+        if message_type == "link_frame":
+            await self._handle_link_frame(session, message)
             return True
         if message_type == "link_leave":
             await self._leave_link(session.player_id, "player_left_link")
@@ -480,7 +501,7 @@ class WorldServer:
         if message_type != "move":
             raise ProtocolError(
                 "unknown_message",
-                "supported messages are heartbeat, snapshot, move, link_join, link_packet, link_leave and leave",
+                "supported messages are heartbeat, snapshot, move, link_join, link_frame, link_leave and leave",
             )
 
         sequence = self._integer(message.get("seq"), 1, 2**31 - 1, "seq")
