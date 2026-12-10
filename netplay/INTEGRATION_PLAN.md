@@ -24,11 +24,11 @@ continues to own its local story flags, party, inventory, and save.
 
 ### Overworld presence
 
-- `netplay/server.py`: three-player TCP presence server with SQLite-backed
+- `netplay/server.py`: four-player TCP presence server with SQLite-backed
   trainer identity and last-known map/position.
-- `src/netplay.c` and `include/netplay.h`: fixed 52-byte EWRAM mailbox.
+- `src/netplay.c` and `include/netplay.h`: fixed 64-byte EWRAM mailbox.
 - `src/overworld.c`: publishes local map/tile/facing/gender and draws up to
-  two remote linked-trainer avatars.
+  three remote linked-trainer avatars.
 - `netplay/gdb_bridge.py`: temporary desktop adapter that reads/writes the
   mailbox through mGBA's local GDB Remote Serial Protocol server.
 - The game checks map group and map number before showing a remote trainer.
@@ -60,7 +60,7 @@ continues to own its local story flags, party, inventory, and save.
 
 ### 1. Finish the overworld runtime test
 
-Test two and then three separate mGBA instances. Verify:
+Test two, then three, and finally four separate mGBA instances. Verify:
 - initial join and avatar appearance;
 - movement, facing, and animation;
 - map transitions and different interior maps;
@@ -109,8 +109,8 @@ connection status, and invitations.
 
 ## Scope boundaries
 
-The first supported world is three concurrent players because the ROM mailbox
-currently has two remote trainer slots. Expanding the player cap requires
+The first supported world is four concurrent players because the ROM mailbox
+has three remote trainer slots. Expanding the player cap requires
 expanding the mailbox/avatar slots and testing object-event capacity.
 
 The current prototype does not implement battles, trading, Pokémon ownership
