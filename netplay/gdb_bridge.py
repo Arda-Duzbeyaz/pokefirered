@@ -28,7 +28,7 @@ REMOTE_SEQUENCE_OFFSET = 12
 REMOTE_STATES_OFFSET = MAILBOX_HEADER.size + PLAYER_STATE.size
 
 LINK_MAILBOX_MAGIC = 0x4B4C4E54
-LINK_MAILBOX_VERSION = 2
+LINK_MAILBOX_VERSION = 3
 LINK_QUEUE_CAPACITY = 16
 MAX_PENDING_LINK_FRAMES = 64
 LINK_GAME_JOIN_REQUESTED = 1 << 0
@@ -36,7 +36,7 @@ LINK_BRIDGE_CONNECTED = 1 << 0
 LINK_BRIDGE_WAITING = 1 << 1
 LINK_BRIDGE_SESSION_READY = 1 << 2
 LINK_BRIDGE_SESSION_FAILED = 1 << 3
-LINK_MAILBOX_HEADER = struct.Struct("<IHHIIHBBIIII")
+LINK_MAILBOX_HEADER = struct.Struct("<IHHIIHBBIIIII")
 LINK_TX_PACKET = struct.Struct("<8H")
 LINK_RX_PACKET = struct.Struct("<32H")
 LINK_TX_OFFSET = LINK_MAILBOX_HEADER.size
@@ -205,6 +205,7 @@ class WorldConnection:
         self.link_player_count = 0
         self.link_frames: list[dict[str, Any]] = []
         self.link_failed = False
+        self.link_generation: int | None = None
 
     def connect(self) -> None:
         identity: dict[str, Any] = {}
@@ -346,13 +347,14 @@ class WorldConnection:
                     raise BridgeError("incoming Cable Club frame queue overflow")
                 self.link_frames.append(message)
         elif kind == "link_end":
-            self.link_join_requested = False
-            self.link_waiting = False
-            self.link_session_id = None
-            self.link_slot = None
-            self.link_player_count = 0
-            self.link_frames.clear()
-            self.link_failed = True
+            if message.get("sessionId") == self.link_session_id:
+                self.link_join_requested = False
+                self.link_waiting = False
+                self.link_session_id = None
+                self.link_slot = None
+                self.link_player_count = 0
+                self.link_frames.clear()
+                self.link_failed = True
         elif kind in ("link_left", "link_frame_ack"):
             pass
         elif kind == "error":
@@ -485,6 +487,7 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
     (
         magic, version, size, game_flags, bridge_flags, requested_link_type,
         player_slot, player_count, tx_write, tx_read, rx_write, rx_read,
+        session_generation,
     ) = LINK_MAILBOX_HEADER.unpack(header)
     if (
         magic != LINK_MAILBOX_MAGIC
@@ -495,6 +498,16 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
 
     if world.sock is None:
         return
+
+    # A new ROM-side generation means CloseLink/OpenLink happened again. End
+    # any stale server session before matching this new Cable Club activity.
+    if world.link_generation is None:
+        world.link_generation = session_generation
+    elif session_generation != world.link_generation:
+        if world.link_join_requested or world.link_session_id is not None:
+            world.leave_link()
+        world.link_failed = False
+        world.link_generation = session_generation
 
     # The bridge is the sole writer of bridgeFlags and the player assignment.
     if not bridge_flags & LINK_BRIDGE_CONNECTED:
