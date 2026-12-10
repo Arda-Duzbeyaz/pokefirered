@@ -474,6 +474,12 @@ class GDBBridgeTests(unittest.TestCase):
                         [0xCAFE, 7, 8, 9, 10, 11, 12, 13],
                     ],
                 }]
+                self.link_tx_frames = 0
+                self.link_rx_frames = 0
+                self.link_rx_total_frames = 0
+                self.link_rx_idle_frames = 0
+                self.link_tx_commands = {}
+                self.link_rx_commands = [{} for _ in range(4)]
                 self.link_failed = False
                 self.link_generation = None
                 self.sent = []
@@ -544,6 +550,12 @@ class GDBBridgeTests(unittest.TestCase):
                     "seq": 1, "playerCount": 2,
                     "commands": [[0] * 8, [0] * 8],
                 }]
+                self.link_tx_frames = 0
+                self.link_rx_frames = 0
+                self.link_rx_total_frames = 0
+                self.link_rx_idle_frames = 0
+                self.link_tx_commands = {}
+                self.link_rx_commands = [{} for _ in range(4)]
                 self.link_failed = False
                 self.link_generation = None
 
