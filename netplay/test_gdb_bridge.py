@@ -305,7 +305,7 @@ class GDBBridgeTests(unittest.TestCase):
             bridge_flags,
             LINK_BRIDGE_CONNECTED | LINK_BRIDGE_WAITING,
         )
-        self.assertEqual(gdb.data[18:20], b"\\xFF\\x00")
+        self.assertEqual(gdb.data[18:20], b"\xFF\x00")
 
     def test_link_mailbox_transfers_native_command_frames_both_directions(self):
         class FakeGDB:
@@ -357,6 +357,11 @@ class GDBBridgeTests(unittest.TestCase):
         gdb = FakeGDB(base)
         world = FakeWorld()
         outgoing = [0xAABB, 1, 2, 3, 4, 5, 6, 7]
+        incoming_commands = [
+            [0x2222, 0x1133, 1, 2, 3, 4, 5, 6],
+            [0xCAFE, 7, 8, 9, 10, 11, 12, 13],
+        ]
+        world.link_frames[0]["commands"] = incoming_commands
         LINK_TX_PACKET.pack_into(gdb.data, LINK_TX_OFFSET, 1, *outgoing)
 
         process_link_mailbox(gdb, base, world)
@@ -368,9 +373,9 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(received[0], 1)
         self.assertEqual(
             received[1:],
-            tuple(world.link_frames[0]["commands"][0] + world.link_frames[0]["commands"][1] + [0] * 16)
-            if world.link_frames else tuple(outgoing + [0] * 24),
+            tuple(incoming_commands[0] + incoming_commands[1] + [0] * 16),
         )
+        self.assertEqual(world.link_frames, [])
 
     def test_gdb_remote_memory_write_round_trip(self):
         listener = socket.socket()
