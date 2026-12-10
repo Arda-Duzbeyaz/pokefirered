@@ -45,6 +45,7 @@ intended to contain:
 - `pokefirered_modern.map`
 - `netplay/server.py` and `netplay/gdb_bridge.py`
 - `netplay/start-server.ps1` and `netplay/start-bridge.ps1`
+- `netplay/start-server.bat` and `netplay/start-bridge.bat` for double-click startup
 
 The Windows helpers start the local world server and connect an mGBA instance
 to it. The GDB server must remain bound to `127.0.0.1`.
