@@ -61,7 +61,7 @@ jobs:
           fi
 
           python3 - <<'PY'
-          from pathlib import Path
+          from pathlib import Path, PurePosixPath
           from zipfile import ZipFile
 
           archive = Path("tools/firered-multiplayer-integration-patch.zip")
@@ -84,20 +84,33 @@ jobs:
           }
 
           with ZipFile(archive) as bundle:
-              names = set(bundle.namelist())
-              missing = allowed - names
+              files = {}
+              for info in bundle.infolist():
+                  if info.is_dir():
+                      continue
+                  parts = PurePosixPath(info.filename).parts
+                  if parts and parts[0] == "firered-multiplayer-integration-patch":
+                      parts = parts[1:]
+                  if not parts:
+                      continue
+                  name = PurePosixPath(*parts).as_posix()
+                  if name in files:
+                      raise SystemExit(f"Duplicate file in overlay ZIP: {name}")
+                  files[name] = info
+
+              missing = allowed - files.keys()
               if missing:
                   raise SystemExit("Overlay ZIP is missing required files: " + ", ".join(sorted(missing)))
 
               for name in sorted(allowed):
-                  path = Path(name)
+                  path = PurePosixPath(name)
                   if path.is_absolute() or ".." in path.parts:
                       raise SystemExit(f"Unsafe path in overlay allowlist: {name}")
-                  target = Path(".") / path
+                  target = Path(".").joinpath(*path.parts)
                   target.parent.mkdir(parents=True, exist_ok=True)
-                  target.write_bytes(bundle.read(name))
+                  target.write_bytes(bundle.read(files[name]))
                   print(f"Installed {name}")
-          PY
+
 
           git rm -- "$PATCH_ZIP"
           git config user.name "github-actions[bot]"
