@@ -4,7 +4,11 @@
 #include "overworld.h"
 
 EWRAM_DATA volatile struct NetplayMailbox gNetplayMailbox;
+EWRAM_DATA volatile struct NetplayLinkMailbox gNetplayLinkMailbox;
 typedef char NetplayMailboxSizeMustBe64Bytes[(sizeof(struct NetplayMailbox) == 64) ? 1 : -1];
+typedef char NetplayLinkMailboxSizeMustBe5672Bytes[(sizeof(struct NetplayLinkMailbox) == 5672) ? 1 : -1];
+typedef char NetplayLinkTxPacketSizeMustBe20Bytes[(sizeof(struct NetplayLinkTxPacket) == 20) ? 1 : -1];
+typedef char NetplayLinkRxPacketSizeMustBe68Bytes[(sizeof(struct NetplayLinkRxPacket) == 68) ? 1 : -1];
 
 static bool8 sNetplayInitialized;
 static u32 sLastRemoteSequence;
@@ -58,9 +62,27 @@ void Netplay_Init(void)
     }
     memset(&sLastPublishedState, 0, sizeof(sLastPublishedState));
     sLastRemoteSequence = 0;
+
+    gNetplayLinkMailbox.magic = 0;
+    gNetplayLinkMailbox.version = NETPLAY_LINK_MAILBOX_VERSION;
+    gNetplayLinkMailbox.size = sizeof(struct NetplayLinkMailbox);
+    gNetplayLinkMailbox.gameFlags = 0;
+    gNetplayLinkMailbox.bridgeFlags = 0;
+    gNetplayLinkMailbox.requestedLinkType = 0;
+    gNetplayLinkMailbox.playerSlot = 0xFF;
+    gNetplayLinkMailbox.playerCount = 0;
+    gNetplayLinkMailbox.txWriteSequence = 0;
+    gNetplayLinkMailbox.txReadSequence = 0;
+    gNetplayLinkMailbox.rxWriteSequence = 0;
+    gNetplayLinkMailbox.rxReadSequence = 0;
+    gNetplayLinkMailbox.nextFrameSequence = 1;
+    memset((void *)gNetplayLinkMailbox.tx, 0, sizeof(gNetplayLinkMailbox.tx));
+    memset((void *)gNetplayLinkMailbox.rx, 0, sizeof(gNetplayLinkMailbox.rx));
+
     sNetplayInitialized = TRUE;
 
-    /* Publish the magic last so the desktop bridge never sees a half-init. */
+    /* Publish both signatures last so the desktop bridge never sees a half-init. */
+    gNetplayLinkMailbox.magic = NETPLAY_LINK_MAILBOX_MAGIC;
     gNetplayMailbox.magic = NETPLAY_MAILBOX_MAGIC;
 }
 
@@ -158,6 +180,102 @@ static void UpdateRemotePlayerSprites(void)
 
         Overworld_UpdateNetplayTrainer(i, remote->x, remote->y, remote->gender, remote->facing);
     }
+}
+
+bool8 Netplay_LinkCanStart(void)
+{
+    return gNetplayLinkMailbox.magic == NETPLAY_LINK_MAILBOX_MAGIC
+        && (gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_CONNECTED);
+}
+
+bool8 Netplay_LinkBegin(u16 linkType)
+{
+    if (!Netplay_LinkCanStart())
+        return FALSE;
+
+    gNetplayLinkMailbox.requestedLinkType = linkType;
+    gNetplayLinkMailbox.playerSlot = 0xFF;
+    gNetplayLinkMailbox.playerCount = 0;
+    gNetplayLinkMailbox.txWriteSequence = 0;
+    gNetplayLinkMailbox.txReadSequence = 0;
+    gNetplayLinkMailbox.rxWriteSequence = 0;
+    gNetplayLinkMailbox.rxReadSequence = 0;
+    gNetplayLinkMailbox.nextFrameSequence = 1;
+    gNetplayLinkMailbox.gameFlags = NETPLAY_LINK_GAME_JOIN_REQUESTED;
+    return TRUE;
+}
+
+void Netplay_LinkEnd(void)
+{
+    gNetplayLinkMailbox.gameFlags = 0;
+    gNetplayLinkMailbox.requestedLinkType = 0;
+    gNetplayLinkMailbox.playerSlot = 0xFF;
+    gNetplayLinkMailbox.playerCount = 0;
+    gNetplayLinkMailbox.txWriteSequence = 0;
+    gNetplayLinkMailbox.txReadSequence = 0;
+    gNetplayLinkMailbox.rxWriteSequence = 0;
+    gNetplayLinkMailbox.rxReadSequence = 0;
+    gNetplayLinkMailbox.nextFrameSequence = 1;
+}
+
+bool8 Netplay_LinkGetSession(u8 *localId, u8 *playerCount)
+{
+    if (gNetplayLinkMailbox.magic != NETPLAY_LINK_MAILBOX_MAGIC
+        || !(gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_SESSION_READY))
+        return FALSE;
+
+    if (gNetplayLinkMailbox.playerCount < 2 || gNetplayLinkMailbox.playerCount > 4
+        || gNetplayLinkMailbox.playerSlot >= gNetplayLinkMailbox.playerCount)
+        return FALSE;
+
+    *localId = gNetplayLinkMailbox.playerSlot;
+    *playerCount = gNetplayLinkMailbox.playerCount;
+    return TRUE;
+}
+
+bool8 Netplay_LinkPushFrame(const u16 *words)
+{
+    u32 writeSequence = gNetplayLinkMailbox.txWriteSequence;
+    u32 readSequence = gNetplayLinkMailbox.txReadSequence;
+    struct NetplayLinkTxPacket *packet;
+
+    if (!(gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_SESSION_READY)
+        || writeSequence - readSequence >= NETPLAY_LINK_QUEUE_CAPACITY)
+        return FALSE;
+
+    packet = (struct NetplayLinkTxPacket *)&gNetplayLinkMailbox.tx[writeSequence % NETPLAY_LINK_QUEUE_CAPACITY];
+    packet->frameSequence = gNetplayLinkMailbox.nextFrameSequence;
+    memcpy(packet->words, words, sizeof(packet->words));
+    gNetplayLinkMailbox.nextFrameSequence++;
+    /* Publish the packet only after its contents have been copied. */
+    gNetplayLinkMailbox.txWriteSequence = writeSequence + 1;
+    return TRUE;
+}
+
+bool8 Netplay_LinkPopFrame(struct NetplayLinkRxPacket *frame)
+{
+    u32 readSequence = gNetplayLinkMailbox.rxReadSequence;
+    u32 writeSequence = gNetplayLinkMailbox.rxWriteSequence;
+    volatile const struct NetplayLinkRxPacket *packet;
+
+    if (readSequence == writeSequence)
+        return FALSE;
+
+    packet = &gNetplayLinkMailbox.rx[readSequence % NETPLAY_LINK_QUEUE_CAPACITY];
+    frame->frameSequence = packet->frameSequence;
+    memcpy(frame->words, (const void *)packet->words, sizeof(frame->words));
+    gNetplayLinkMailbox.rxReadSequence = readSequence + 1;
+    return TRUE;
+}
+
+u32 Netplay_LinkGetTxPending(void)
+{
+    return gNetplayLinkMailbox.txWriteSequence - gNetplayLinkMailbox.txReadSequence;
+}
+
+u32 Netplay_LinkGetRxPending(void)
+{
+    return gNetplayLinkMailbox.rxWriteSequence - gNetplayLinkMailbox.rxReadSequence;
 }
 
 void Netplay_Update(void)
