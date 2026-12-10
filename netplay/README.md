@@ -19,6 +19,19 @@ lockstep or own game progression.
   animation.
 - Remote avatars are shown only when the remote and local trainer have the same
   FireRed map group and map number.
+- A second EWRAM mailbox, `gNetplayLinkMailbox`, carries native eight-word
+  FireRed link command frames between the ROM and desktop bridge.
+- The server brokers Cable Club sessions by native FireRed link type. Trade,
+  standard battle, single battle, and double battle sessions require two
+  matching players; multi battle requires four.
+- The server aligns each player's frame sequence and broadcasts a complete
+  player-slot-ordered cable frame only after every session participant has
+  supplied that sequence. The ROM adapter feeds those frames into FireRed's
+  existing link receive queue.
+
+The native link transport is experimental. A successful session handshake and
+frame relay are not yet proof that the in-game battle or trade flow is fully
+working; those require live Cable Club tests.
 
 ## Independent play and interiors
 
@@ -33,9 +46,12 @@ different map is hidden from the local view, and each player can complete that
 interior independently. If two players happen to be in the same map, their
 avatars can appear together.
 
-This is presence/overworld multiplayer only. Battles, trading, shared Pokémon
-ownership, shared story flags, shared inventory, and authoritative collision
-handling are not implemented yet.
+The user has confirmed that two independent mGBA instances on one PC can
+connect to the same local world and see both trainers. Movement, longer-session
+reconnect, four-instance play, and Cable Club battle/trade sessions still need
+live validation. Shared Pokémon ownership, shared story flags, shared
+inventory, and authoritative collision handling are not part of the current
+independent-save design.
 
 ## Windows quick start
 
@@ -101,22 +117,22 @@ but it does not replace production hardening.
 
 ## Validation status
 
-- 22/22 Python host-side server, bridge, and mailbox tests pass.
-- GitHub Actions successfully built `pokefirered_modern.gba`, verified
-  `gNetplayMailbox` in EWRAM, and uploaded the ROM and linker map.
-- The user has confirmed the ROM starts and runs without crashing in mGBA.
-- A live two-instance mGBA bridge test is still required. Passing unit tests and
-  compiling the ROM do not prove that two real game instances can see and move
-  around each other.
+- The user has confirmed two local mGBA instances connect to the same world
+  server and both trainers appear.
+- Host-side tests cover the world server, Cable Club matchmaking/frame
+  reassembly, GDB bridge, and the two EWRAM mailbox layouts.
+- The phase-2 build must pass CI checks for both mailbox symbols before the
+  updated ROM is handed out.
+- Battles, trades, movement under sustained play, and four-player sessions
+  still require live emulator testing.
 
 ## Next engineering gates
 
-1. Complete the live two-instance mGBA presence test, including movement,
-   facing, map transitions, disconnect, and reconnect.
-2. Add a safe remote-hosting option for friends on different networks.
-3. Implement player challenge/invitation and battle-session handoff using
-   FireRed's existing link-battle engine with a network transport adapter.
-4. Implement trading as a separate negotiated session using FireRed's existing
-   trade flow, with explicit confirmation and disconnect recovery.
+1. Validate movement, map transitions, disconnect, and reconnect during longer
+   two-instance sessions.
+2. Validate Cable Club battle and trade sessions using the native FireRed link
+   frame adapter; fix any compatibility issues in the ROM-side queue handling.
+3. Verify four-player multi battles and four-player trade-room behaviour.
+4. Add secure remote-hosting for friends on different networks.
 5. Build the standalone Windows client by embedding mGBA and replacing the
    temporary GDB bridge with an in-process memory/link adapter.
