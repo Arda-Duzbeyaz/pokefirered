@@ -7,14 +7,14 @@ lockstep or own game progression.
 
 ## Current implementation
 
-- Three-player world cap: one local trainer plus two remote trainer slots.
+- Four-player world cap: one local trainer plus three remote trainer slots.
 - SQLite-backed trainer identity and last-known map position.
 - Resume tokens, reconnect after disconnect/server restart, five-second
   heartbeats, and 30-second idle-session cleanup.
-- FireRed publishes the local trainer state through a 52-byte EWRAM mailbox.
+- FireRed publishes the local trainer state through a 64-byte EWRAM mailbox.
 - The desktop bridge reads/writes that mailbox through mGBA 0.10.x's local GDB
   Remote Serial Protocol server.
-- Two remote avatars reuse FireRed's linked-trainer graphics and movement
+- Three remote avatars reuse FireRed's linked-trainer graphics and movement
   animation.
 - Remote avatars are shown only when the remote and local trainer have the same
   FireRed map group and map number.
