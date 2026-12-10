@@ -100,6 +100,11 @@ static EWRAM_DATA struct WarpData sFixedDiveWarp = {};
 static EWRAM_DATA struct WarpData sFixedHoleWarp = {};
 
 static EWRAM_DATA struct InitialPlayerAvatarState sInitialPlayerAvatarState = {};
+/* Netplay avatars share FireRed's link-player movement helpers, but their
+ * object-event IDs must survive independently of the native link slot array. */
+static EWRAM_DATA u8 sNetplayTrainerObjectEventIds[NETPLAY_REMOTE_PLAYER_COUNT] = {
+    OBJECT_EVENTS_COUNT, OBJECT_EVENTS_COUNT, OBJECT_EVENTS_COUNT
+};
 
 EWRAM_DATA bool8 gDisableMapMusicChangeOnMapLoad = MUSIC_DISABLE_OFF;
 static EWRAM_DATA u16 sAmbientCrySpecies = SPECIES_NONE;
@@ -3266,6 +3271,13 @@ static void ZeroLinkPlayerObjectEvent(struct LinkPlayerObjectEvent *linkPlayerOb
 
 void ClearLinkPlayerObjectEvents(void)
 {
+    u8 i;
+
+    /* Native link teardown clears this array. Remove online trainer objects
+     * first so their sprites and collision footprints cannot be orphaned. */
+    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+        Overworld_RemoveNetplayTrainer(i);
+
     memset(gLinkPlayerObjectEvents, 0, sizeof(gLinkPlayerObjectEvents));
 }
 
@@ -3355,6 +3367,7 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
         if (objEventId >= OBJECT_EVENTS_COUNT)
         {
             ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
+            sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
         }
         else
         {
@@ -3362,13 +3375,18 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
             if (!objEvent->active)
             {
                 ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
+                sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
             }
-            else if (gSaveBlock1Ptr != NULL
-                && (objEvent->mapGroup != gSaveBlock1Ptr->location.mapGroup
-                    || objEvent->mapNum != gSaveBlock1Ptr->location.mapNum))
+            else
             {
-                /* Recreate at the remote trainer's coordinates on this map. */
-                DestroyLinkPlayerObject(remotePlayerId);
+                sNetplayTrainerObjectEventIds[remotePlayerId] = objEventId;
+                if (gSaveBlock1Ptr != NULL
+                    && (objEvent->mapGroup != gSaveBlock1Ptr->location.mapGroup
+                        || objEvent->mapNum != gSaveBlock1Ptr->location.mapNum))
+                {
+                    /* Recreate at the remote trainer's coordinates on this map. */
+                    Overworld_RemoveNetplayTrainer(remotePlayerId);
+                }
             }
         }
     }
@@ -3378,6 +3396,8 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
         if (GetFirstInactiveObjectEventId() == OBJECT_EVENTS_COUNT)
             return FALSE;
         SpawnLinkPlayerObjectEvent(remotePlayerId, x, y, gender);
+        if (linkPlayerObjEvent->active)
+            sNetplayTrainerObjectEventIds[remotePlayerId] = linkPlayerObjEvent->objEventId;
         CreateLinkPlayerSprite(remotePlayerId, VERSION_FIRE_RED);
         if (!linkPlayerObjEvent->active)
             return FALSE;
@@ -3470,8 +3490,40 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
 
 void Overworld_RemoveNetplayTrainer(u8 remotePlayerId)
 {
-    if (remotePlayerId < NETPLAY_REMOTE_PLAYER_COUNT && gLinkPlayerObjectEvents[remotePlayerId].active)
-        DestroyLinkPlayerObject(remotePlayerId);
+    u8 objEventId;
+    struct ObjectEvent *objEvent;
+    struct LinkPlayerObjectEvent *linkPlayerObjEvent;
+
+    if (remotePlayerId >= NETPLAY_REMOTE_PLAYER_COUNT)
+        return;
+
+    objEventId = sNetplayTrainerObjectEventIds[remotePlayerId];
+    if (objEventId >= OBJECT_EVENTS_COUNT)
+        return;
+
+    objEvent = &gObjectEvents[objEventId];
+    if (objEvent->active && objEvent->spriteId < MAX_SPRITES)
+        DestroySprite(&gSprites[objEvent->spriteId]);
+    objEvent->active = FALSE;
+    objEvent->spriteId = MAX_SPRITES;
+
+    linkPlayerObjEvent = &gLinkPlayerObjectEvents[remotePlayerId];
+    if (linkPlayerObjEvent->active && linkPlayerObjEvent->objEventId == objEventId)
+        ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
+
+    sNetplayTrainerObjectEventIds[remotePlayerId] = OBJECT_EVENTS_COUNT;
+}
+
+bool8 Overworld_IsNetplayTrainerObjectEvent(u8 objectEventId)
+{
+    u8 i;
+
+    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+    {
+        if (sNetplayTrainerObjectEventIds[i] == objectEventId)
+            return TRUE;
+    }
+    return FALSE;
 }
 
 // Returns the spriteId corresponding to this player.

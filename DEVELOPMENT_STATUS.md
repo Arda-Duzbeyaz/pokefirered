@@ -41,9 +41,26 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   Use the ROM, map and bridge from the same package; keep the previous
   working setup intact. Live gameplay remains unverified on this build.
 
+## Latest overworld interaction fixes
+
+- The Cable Club queue can freeze the first local player while it waits. Online
+  trainer avatars are now excluded from collision checks for the local player,
+  allowing the second player to use the same single receptionist interaction
+  tile without making online trainers invisible or globally non-collidable.
+- FireRed's native link teardown clears `gLinkPlayerObjectEvents` without
+  deactivating the associated object events. Netplay now tracks its object-event
+  IDs separately and explicitly destroys the remote sprite/object before the
+  native link slots are cleared. This addresses invisible collision ghosts
+  after cancelling a Cable Club activity.
+- These are source-level fixes; unified ROM build and two-instance gameplay
+  regression checks are pending.
+
 ## Next gates
 
-1. Unified CI, ROM build and both mailbox checks — complete.
+1. Build and test the Cable Club waiting/second-player interaction.
+2. Cancel the queue and verify both remote trainers reappear without invisible
+   collision obstacles.
+3. Repeat join/cancel several times and check map changes/reconnects.
 2. With backup copies of distinct saves, test two-player movement, map
    transitions, disconnect/reconnect, then a native Cable Club single battle.
 3. Test native trading using disposable saves, including interruptions and

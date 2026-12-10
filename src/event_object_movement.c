@@ -4900,12 +4900,19 @@ static bool8 DoesObjectCollideWithObjectAt(struct ObjectEvent *objectEvent, s16 
 {
     u8 i;
     struct ObjectEvent *curObject;
+    bool8 isLocalPlayer = gPlayerAvatar.objectEventId < OBJECT_EVENTS_COUNT
+        && objectEvent == &gObjectEvents[gPlayerAvatar.objectEventId];
 
     for (i = 0; i < OBJECT_EVENTS_COUNT; i++)
     {
         curObject = &gObjectEvents[i];
         if (curObject->active && curObject != objectEvent)
         {
+            /* Online trainers remain visible, but must not trap a player on
+             * the single interaction tile in places such as the Cable Club. */
+            if (isLocalPlayer && Overworld_IsNetplayTrainerObjectEvent(i))
+                continue;
+
             if ((curObject->currentCoords.x == x && curObject->currentCoords.y == y) || (curObject->previousCoords.x == x && curObject->previousCoords.y == y))
             {
                 if (AreElevationsCompatible(objectEvent->currentElevation, curObject->currentElevation))
