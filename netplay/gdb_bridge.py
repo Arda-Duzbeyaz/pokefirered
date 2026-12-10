@@ -22,6 +22,7 @@ MAILBOX_VERSION = 2
 MAILBOX_HEADER = struct.Struct("<IHHII")
 PLAYER_STATE = struct.Struct("<8BI")
 REMOTE_PLAYER_COUNT = 3
+LOCAL_STATE_READY = 1 << 0
 MAILBOX_SIZE = MAILBOX_HEADER.size + PLAYER_STATE.size * (1 + REMOTE_PLAYER_COUNT)
 LOCAL_STATE_OFFSET = MAILBOX_HEADER.size
 REMOTE_SEQUENCE_OFFSET = 12
@@ -644,6 +645,10 @@ def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[i
     sequence_after = struct.unpack("<I", gdb.read_memory(mailbox_address + 8, 4))[0]
     if local_seq != sequence_after or sequence_after & 1:
         return sequence_after, (0,) * 9
+    # The ROM sets this reserved bit only after its current local trainer
+    # sprite exists. Ignore an active record restored from an older save-state.
+    if not state[0] or not (state[7] & LOCAL_STATE_READY):
+        return local_seq, (0,) * 9
     return local_seq, state
 
 

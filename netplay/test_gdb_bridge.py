@@ -13,6 +13,7 @@ from gdb_bridge import (
     LINK_QUEUE_CAPACITY, LINK_TX_OFFSET, LINK_RX_OFFSET, LINK_TX_PACKET, LINK_RX_PACKET,
     LINK_GAME_JOIN_REQUESTED, LINK_BRIDGE_CONNECTED, LINK_BRIDGE_WAITING,
     LINK_BRIDGE_SESSION_READY, LINK_BRIDGE_SESSION_FAILED, LINK_BRIDGE_HEARTBEAT,
+    LOCAL_STATE_READY,
     MailboxNotReady,
     PLAYER_STATE, GDBRemote, assign_remote_slots, checksum, encode_packet,
     encode_player, local_snapshot_changed, parse_map_symbol, player_hash, publish_remote_states,
@@ -553,7 +554,13 @@ class GDBBridgeTests(unittest.TestCase):
 
         sequence, local = read_local_state(gdb, base)
         self.assertEqual(sequence, 2)
+        self.assertEqual(local[0], 0)  # An old active record without READY is ignored.
+
+        PLAYER_STATE.pack_into(mailbox, 16, 1, 0, 4, 1, 2, 10, 11, LOCAL_STATE_READY, 0)
+        sequence, local = read_local_state(gdb, base)
+        self.assertEqual(sequence, 2)
         self.assertEqual(local[:7], (1, 0, 4, 1, 2, 10, 11))
+        self.assertEqual(local[7], LOCAL_STATE_READY)
 
         players = {
             "local": {"playerId": "local"},

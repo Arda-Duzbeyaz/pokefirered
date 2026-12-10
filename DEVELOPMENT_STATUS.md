@@ -70,7 +70,10 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 - Added a bridge heartbeat bit without changing either EWRAM mailbox layout.
   The ROM now requires a fresh heartbeat transition, a ready local trainer
   sprite and a short map warm-up before showing remote avatars; stale remote
-  avatars are removed when the bridge is absent or stops polling.
+  avatars are removed when the bridge is absent or stops polling. The bridge
+  also requires a ROM-published READY bit before it can advertise a trainer,
+  so a stale active mailbox from a save-state cannot start the server session
+  before the current local sprite has been recreated.
 - Remote trainer object events now carry a dedicated local-ID marker, allowing
   cleanup even if FireRed has already cleared the native link-player slot array.
   Legacy linked-trainer sprites are also cleaned safely when no native link

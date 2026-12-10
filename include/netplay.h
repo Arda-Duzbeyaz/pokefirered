@@ -6,6 +6,7 @@
 #define NETPLAY_MAILBOX_MAGIC 0x4B4E544F
 #define NETPLAY_MAILBOX_VERSION 2
 #define NETPLAY_REMOTE_PLAYER_COUNT 3
+#define NETPLAY_PLAYER_STATE_READY (1 << 0)
 
 /*
  * This structure is shared with the desktop bridge through the mGBA GDB

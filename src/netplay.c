@@ -113,37 +113,44 @@ void Netplay_Init(void)
 static void PublishLocalPlayerState(void)
 {
     struct NetplayPlayerState state;
+    struct NetplayPlayerState currentState;
     struct ObjectEvent *playerObject;
     u32 sequence;
     s16 x, y;
     s8 mapGroup, mapNum;
 
     memset(&state, 0, sizeof(state));
-    if (gSaveBlock1Ptr == NULL || gPlayerAvatar.objectEventId >= OBJECT_EVENTS_COUNT)
-        return;
+    if (gSaveBlock1Ptr != NULL && gPlayerAvatar.objectEventId < OBJECT_EVENTS_COUNT)
+    {
+        playerObject = &gObjectEvents[gPlayerAvatar.objectEventId];
+        if (playerObject->active && playerObject->spriteId < MAX_SPRITES)
+        {
+            mapGroup = gSaveBlock1Ptr->location.mapGroup;
+            mapNum = gSaveBlock1Ptr->location.mapNum;
+            x = playerObject->currentCoords.x;
+            y = playerObject->currentCoords.y;
+            if (mapGroup >= 0 && mapNum >= 0 && x >= 0 && x <= 255 && y >= 0 && y <= 255)
+            {
+                state.active = TRUE;
+                state.gender = gPlayerAvatar.gender;
+                state.facing = playerObject->facingDirection;
+                if (state.facing < DIR_SOUTH || state.facing > DIR_EAST)
+                    state.facing = DIR_SOUTH;
+                state.mapGroup = (u8)mapGroup;
+                state.mapNum = (u8)mapNum;
+                state.x = (u8)x;
+                state.y = (u8)y;
+                state.reserved = NETPLAY_PLAYER_STATE_READY;
+            }
+        }
+    }
 
-    playerObject = &gObjectEvents[gPlayerAvatar.objectEventId];
-    if (!playerObject->active || playerObject->spriteId >= MAX_SPRITES)
-        return;
-
-    mapGroup = gSaveBlock1Ptr->location.mapGroup;
-    mapNum = gSaveBlock1Ptr->location.mapNum;
-    x = playerObject->currentCoords.x;
-    y = playerObject->currentCoords.y;
-    if (mapGroup < 0 || mapNum < 0 || x < 0 || x > 255 || y < 0 || y > 255)
-        return;
-
-    state.active = TRUE;
-    state.gender = gPlayerAvatar.gender;
-    state.facing = playerObject->facingDirection;
-    if (state.facing < DIR_SOUTH || state.facing > DIR_EAST)
-        state.facing = DIR_SOUTH;
-    state.mapGroup = (u8)mapGroup;
-    state.mapNum = (u8)mapNum;
-    state.x = (u8)x;
-    state.y = (u8)y;
-
-    if (memcmp(&state, &sLastPublishedState, sizeof(state)) == 0)
+    /* Compare against the mailbox as well as the cache. A save-state can
+     * restore an old active local record before the current trainer sprite
+     * has been recreated; publish inactive until the live sprite is ready. */
+    CopyPlayerState(&gNetplayMailbox.local, &currentState);
+    if (memcmp(&state, &sLastPublishedState, sizeof(state)) == 0
+        && memcmp(&state, &currentState, sizeof(state)) == 0)
         return;
 
     sequence = gNetplayMailbox.localSequence;
@@ -266,7 +273,6 @@ bool8 Netplay_LinkCanStart(void)
 {
     return gNetplayLinkMailbox.magic == NETPLAY_LINK_MAILBOX_MAGIC
         && sNetplayBridgeAlive
-        && sNetplayAvatarSpawnDelay == 0
         && (gNetplayLinkMailbox.bridgeFlags & NETPLAY_LINK_BRIDGE_CONNECTED);
 }
 

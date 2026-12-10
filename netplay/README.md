@@ -30,9 +30,10 @@ lockstep or own game progression.
   supplied that sequence. The ROM adapter feeds those frames into FireRed's
   existing link receive queue.
 - The bridge toggles a liveness bit in the link mailbox on every successful
-  poll. The ROM hides stale remote avatars when that heartbeat stops, waits for
-  the local trainer sprite and a short map-start grace period before creating
-  remote sprites, and refuses to start online cable mode from a stale save-state.
+  poll and waits for the ROM's local-sprite READY bit before advertising a
+  trainer to the server. The ROM clears stale local presence until its current
+  trainer sprite exists, hides stale remote avatars when the heartbeat stops,
+  and waits for a short map-start grace period before creating remote sprites.
 - Overworld avatar updates pause while FireRed's native link session is open,
   so the online layer cannot compete with the native link system for its shared
   player-object slots.
