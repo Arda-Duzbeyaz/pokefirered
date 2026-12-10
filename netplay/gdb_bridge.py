@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+"""Bridge FireRed's EWRAM mailbox to the three-player world server via mGBA GDB.
+
+This is a development adapter. It expects mGBA's local GDB server to be enabled
+on 127.0.0.1:2345 and a ROM map file containing the gNetplayMailbox symbol.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import select
+import socket
+import struct
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+MAILBOX_MAGIC = 0x4B4E544F
+MAILBOX_VERSION = 1
+MAILBOX_HEADER = struct.Struct("<IHHII")
+PLAYER_STATE = struct.Struct("<8BI")
+MAILBOX_SIZE = MAILBOX_HEADER.size + PLAYER_STATE.size * 3
+LOCAL_STATE_OFFSET = MAILBOX_HEADER.size
+REMOTE_SEQUENCE_OFFSET = 12
+REMOTE_STATES_OFFSET = MAILBOX_HEADER.size + PLAYER_STATE.size
+
+
+class BridgeError(RuntimeError):
+    pass
+
+
+def checksum(payload: bytes) -> int:
+    return sum(payload) & 0xFF
+
+
+def encode_packet(payload: bytes) -> bytes:
+    return b"$" + payload + b"#" + f"{checksum(payload):02x}".encode("ascii")
+
+
+def parse_map_symbol(map_path: str | Path, symbol: str = "gNetplayMailbox") -> int:
+    """Read a GNU ld map symbol address from a FireRed link map."""
+    import re
+
+    text = Path(map_path).read_text(encoding="utf-8", errors="replace")
+    patterns = (
+        re.compile(rf"^\s*0x([0-9a-fA-F]{{8}})\s+{re.escape(symbol)}(?:\s|$)", re.MULTILINE),
+        re.compile(rf"^\s*0x([0-9a-fA-F]{{8}})\s+{re.escape(symbol)}\s*=", re.MULTILINE),
+    )
+    for pattern in patterns:
+        match = pattern.search(text)
+        if match:
+            address = int(match.group(1), 16)
+            if not 0x02000000 <= address < 0x02040000:
+                raise BridgeError(f"{symbol} is not in GBA EWRAM: 0x{address:08X}")
+            return address
+    raise BridgeError(f"Could not find {symbol} in {map_path}; build the ROM with its map file enabled")
+
+
+class GDBRemote:
+    """Small synchronous GDB Remote Serial Protocol client for mGBA's stub."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 2345, timeout: float = 2.0):
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def _recv_exact(self, count: int) -> bytes:
+        chunks = bytearray()
+        while len(chunks) < count:
+            part = self.sock.recv(count - len(chunks))
+            if not part:
+                raise BridgeError("mGBA GDB connection closed")
+            chunks.extend(part)
+        return bytes(chunks)
+
+    def _recv_packet(self, marker_consumed: bool = False, acknowledge: bool = True) -> bytes:
+        if not marker_consumed:
+            while True:
+                marker = self._recv_exact(1)
+                if marker == b"$":
+                    break
+                # Ignore asynchronous console/stop bytes; memory commands should
+                # normally receive a plain ACK followed by one response packet.
+        payload = bytearray()
+        while True:
+            char = self._recv_exact(1)
+            if char == b"#":
+                break
+            payload.extend(char)
+        expected = int(self._recv_exact(2), 16)
+        actual = checksum(bytes(payload))
+        if expected != actual:
+            self.sock.sendall(b"-")
+            raise BridgeError(f"bad GDB response checksum: expected {expected:02x}, got {actual:02x}")
+        if acknowledge:
+            self.sock.sendall(b"+")
+        return bytes(payload)
+
+    def command(self, command: str) -> str:
+        packet = encode_packet(command.encode("ascii"))
+        self.sock.sendall(packet)
+        first = self._recv_exact(1)
+        if first == b"-":
+            self.sock.sendall(packet)
+            first = self._recv_exact(1)
+        if first not in (b"+", b"$"):
+            raise BridgeError(f"unexpected GDB acknowledgement: {first!r}")
+        if first == b"$":
+            # In no-ack mode the response packet follows immediately; do not
+            # send an ACK byte that could be mistaken for the next command.
+            return self._recv_packet(marker_consumed=True, acknowledge=False).decode("ascii")
+        return self._recv_packet().decode("ascii")
+
+    def read_memory(self, address: int, size: int) -> bytes:
+        response = self.command(f"m{address:x},{size:x}")
+        if response.startswith("E"):
+            raise BridgeError(f"mGBA rejected memory read at 0x{address:08X}: {response}")
+        try:
+            data = bytes.fromhex(response)
+        except ValueError as error:
+            raise BridgeError(f"invalid GDB memory response: {response[:80]}") from error
+        if len(data) != size:
+            raise BridgeError(f"short GDB memory read: wanted {size}, received {len(data)}")
+        return data
+
+    def write_memory(self, address: int, data: bytes) -> None:
+        response = self.command(f"M{address:x},{len(data):x}:{data.hex()}")
+        if response != "OK":
+            raise BridgeError(f"mGBA rejected memory write at 0x{address:08X}: {response}")
+
+
+class WorldConnection:
+    def __init__(self, host: str, port: int, world: str, trainer_name: str,
+                 gender: int, identity_file: Path):
+        self.host = host
+        self.port = port
+        self.world = world
+        self.trainer_name = trainer_name
+        self.gender = gender
+        self.identity_file = identity_file
+        self.sock: socket.socket | None = None
+        self.rx = bytearray()
+        self.player_id: str | None = None
+        self.resume_token: str | None = None
+        self.players: dict[str, dict[str, Any]] = {}
+        self.move_sequence = 0
+        self.last_heartbeat = 0.0
+
+    def connect(self) -> None:
+        identity: dict[str, Any] = {}
+        if self.identity_file.exists():
+            try:
+                identity = json.loads(self.identity_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                identity = {}
+
+        # A server database may have been reset while a desktop identity file
+        # survived. In that case the old resume token is no longer recognised.
+        # Discard only that stale identity and retry once as a new trainer.
+        for attempt in range(2):
+            self.sock = socket.create_connection((self.host, self.port), timeout=5)
+            self.sock.settimeout(5)
+            hello: dict[str, Any] = {
+                "type": "hello", "protocol": 1, "world": self.world,
+                "trainer": {"name": self.trainer_name, "gender": self.gender},
+            }
+            has_resume_identity = (
+                identity.get("world") == self.world
+                and identity.get("playerId")
+                and identity.get("resumeToken")
+            )
+            if has_resume_identity:
+                hello["playerId"] = identity["playerId"]
+                hello["resumeToken"] = identity["resumeToken"]
+            self._send(hello)
+            welcome = self._read_message()
+            if welcome.get("type") == "error":
+                code = welcome.get("code")
+                self.sock.close()
+                self.sock = None
+                if code == "resume_denied" and has_resume_identity and attempt == 0:
+                    identity = {}
+                    try:
+                        self.identity_file.unlink()
+                    except FileNotFoundError:
+                        pass
+                    continue
+                raise BridgeError(
+                    f"world server rejected connection: {code} - {welcome.get('message')}"
+                )
+            if welcome.get("type") != "welcome":
+                self.sock.close()
+                self.sock = None
+                raise BridgeError(f"expected welcome from world server, received {welcome.get('type')}")
+            break
+        else:
+            raise BridgeError("could not establish a world session")
+
+        self.player_id = welcome["playerId"]
+        self.resume_token = welcome["resumeToken"]
+        self.players = {p["playerId"]: p for p in welcome.get("players", []) if p.get("online", True)}
+        self.identity_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary_identity = self.identity_file.with_suffix(self.identity_file.suffix + ".tmp")
+        temporary_identity.write_text(json.dumps({
+            "world": self.world,
+            "playerId": self.player_id,
+            "resumeToken": self.resume_token,
+        }, indent=2), encoding="utf-8")
+        temporary_identity.replace(self.identity_file)
+        try:
+            self.identity_file.chmod(0o600)
+        except OSError:
+            pass
+        self.sock.setblocking(False)
+        self.last_heartbeat = time.monotonic()
+
+    def _send(self, message: dict[str, Any]) -> None:
+        if self.sock is None:
+            raise BridgeError("world server is not connected")
+        payload = json.dumps(message, separators=(",", ":")).encode("utf-8") + b"\n"
+        self.sock.sendall(payload)
+
+    def _read_message(self) -> dict[str, Any]:
+        assert self.sock is not None
+        # Preserve any complete messages received in the same TCP read as the
+        # welcome packet; poll() will consume them immediately after connect.
+        while b"\n" not in self.rx:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise BridgeError("world server closed the connection")
+            self.rx.extend(chunk)
+        line, _, remainder = self.rx.partition(b"\n")
+        self.rx = bytearray(remainder)
+        return json.loads(line.decode("utf-8"))
+
+    def poll(self) -> list[dict[str, Any]]:
+        if self.sock is None:
+            raise BridgeError("world server is not connected")
+        messages: list[dict[str, Any]] = []
+        while True:
+            try:
+                chunk = self.sock.recv(4096)
+            except BlockingIOError:
+                break
+            if not chunk:
+                raise BridgeError("world server disconnected")
+            self.rx.extend(chunk)
+        while b"\n" in self.rx:
+            line, _, remainder = self.rx.partition(b"\n")
+            self.rx = bytearray(remainder)
+            if line:
+                message = json.loads(line.decode("utf-8"))
+                messages.append(message)
+                self._apply_message(message)
+        return messages
+
+    def _apply_message(self, message: dict[str, Any]) -> None:
+        kind = message.get("type")
+        if kind in ("player_joined", "player_state"):
+            player = message.get("player")
+            if isinstance(player, dict) and player.get("playerId") != self.player_id:
+                self.players[player["playerId"]] = player
+        elif kind == "player_left":
+            self.players.pop(message.get("playerId"), None)
+        elif kind == "snapshot":
+            self.players = {
+                p["playerId"]: p for p in message.get("players", [])
+                if p.get("playerId") != self.player_id and p.get("online", True)
+            }
+        elif kind == "error":
+            raise BridgeError(f"world server error: {message.get('code')} - {message.get('message')}")
+
+    def send_move(self, state: tuple[int, ...]) -> None:
+        self.move_sequence += 1
+        if self.move_sequence > 0x7FFFFFFF:
+            self.move_sequence = 1
+        self._send({
+            "type": "move", "seq": self.move_sequence,
+            "mapGroup": state[3], "mapNum": state[4],
+            "x": state[5], "y": state[6], "facing": state[2],
+        })
+
+    def heartbeat_if_due(self) -> None:
+        now = time.monotonic()
+        if now - self.last_heartbeat >= 5.0:
+            self._send({"type": "heartbeat"})
+            self.last_heartbeat = now
+
+    def close(self) -> None:
+        if self.sock is not None:
+            try:
+                self._send({"type": "leave"})
+            except OSError:
+                pass
+            self.sock.close()
+            self.sock = None
+
+
+def local_snapshot_changed(sequence: int, previous_sequence: int,
+                           state: tuple[int, ...], previous_state: tuple[int, ...] | None) -> bool:
+    """Detect new snapshots even when the GBA sequence counter has reset."""
+    return not (sequence & 1) and (
+        sequence != previous_sequence or state != previous_state
+    )
+
+
+def player_hash(player_id: str) -> int:
+    return int.from_bytes(hashlib.sha256(player_id.encode("utf-8")).digest()[:4], "little")
+
+
+def encode_player(player: dict[str, Any] | None) -> bytes:
+    if not player:
+        return PLAYER_STATE.pack(0, 0, 1, 0, 0, 0, 0, 0, 0)
+    return PLAYER_STATE.pack(
+        1,
+        int(player.get("gender", 0)) & 0xFF,
+        int(player.get("facing", 1)) & 0xFF,
+        int(player.get("mapGroup", 0)) & 0xFF,
+        int(player.get("mapNum", 0)) & 0xFF,
+        int(player.get("x", 0)) & 0xFF,
+        int(player.get("y", 0)) & 0xFF,
+        0,
+        player_hash(str(player.get("playerId", ""))),
+    )
+
+
+def assign_remote_slots(players: dict[str, dict[str, Any]], local_player_id: str,
+                        previous: dict[str, int] | None = None) -> dict[str, int]:
+    """Keep slots stable while possible; use the two lowest free slots for newcomers."""
+    previous = previous or {}
+    active_ids = sorted(pid for pid in players if pid != local_player_id)
+    assigned: dict[str, int] = {}
+    for pid in active_ids:
+        slot = previous.get(pid)
+        if slot in (0, 1) and slot not in assigned.values():
+            assigned[pid] = slot
+    for pid in active_ids:
+        if pid not in assigned:
+            free = next((slot for slot in (0, 1) if slot not in assigned.values()), None)
+            if free is not None:
+                assigned[pid] = free
+    return assigned
+
+
+def publish_remote_states(gdb: GDBRemote, mailbox_address: int,
+                          players: dict[str, dict[str, Any]], local_player_id: str,
+                          previous_slots: dict[str, int] | None = None) -> dict[str, int]:
+    slots = assign_remote_slots(players, local_player_id, previous_slots)
+    states = [b"\0" * PLAYER_STATE.size for _ in range(2)]
+    for player_id, slot in slots.items():
+        states[slot] = encode_player(players[player_id])
+    header = gdb.read_memory(mailbox_address, MAILBOX_HEADER.size)
+    magic, version, size, local_seq, remote_seq = MAILBOX_HEADER.unpack(header)
+    if magic != MAILBOX_MAGIC or version != MAILBOX_VERSION or size != MAILBOX_SIZE:
+        raise BridgeError("FireRed mailbox signature/version/size does not match this bridge")
+    if remote_seq & 1:
+        remote_seq += 1
+    gdb.write_memory(mailbox_address + REMOTE_SEQUENCE_OFFSET, struct.pack("<I", remote_seq + 1))
+    gdb.write_memory(mailbox_address + REMOTE_STATES_OFFSET, b"".join(states))
+    gdb.write_memory(mailbox_address + REMOTE_SEQUENCE_OFFSET, struct.pack("<I", remote_seq + 2))
+    return slots
+
+
+def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[int, ...]]:
+    data = gdb.read_memory(mailbox_address, MAILBOX_SIZE)
+    magic, version, size, local_seq, remote_seq = MAILBOX_HEADER.unpack_from(data)
+    if magic != MAILBOX_MAGIC or version != MAILBOX_VERSION or size != MAILBOX_SIZE:
+        raise BridgeError("FireRed mailbox not initialized; wait until the player enters the overworld")
+    if local_seq & 1:
+        return local_seq, (0,) * 9
+    state = PLAYER_STATE.unpack_from(data, LOCAL_STATE_OFFSET)
+    # Re-read the sequence to avoid forwarding a partially updated local record.
+    sequence_after = struct.unpack("<I", gdb.read_memory(mailbox_address + 8, 4))[0]
+    if local_seq != sequence_after or sequence_after & 1:
+        return sequence_after, (0,) * 9
+    return local_seq, state
+
+
+def run(args: argparse.Namespace) -> None:
+    mailbox_address = args.mailbox_address or parse_map_symbol(args.map_file)
+    print(f"FireRed mailbox: 0x{mailbox_address:08X} ({MAILBOX_SIZE} bytes)")
+    print(f"mGBA GDB: {args.gdb_host}:{args.gdb_port}")
+    print(f"World server: {args.world_host}:{args.world_port} / {args.world}")
+
+    def make_world() -> WorldConnection:
+        connection = WorldConnection(args.world_host, args.world_port, args.world,
+                                     args.trainer_name, args.gender, Path(args.identity_file))
+        connection.connect()
+        print(f"Connected to world as {args.trainer_name!r}; identity saved locally.")
+        return connection
+
+    while True:
+        try:
+            world = make_world()
+            break
+        except OSError as error:
+            print(f"World server is not reachable yet: {error}; retrying in 2 seconds.", file=sys.stderr)
+            time.sleep(2.0)
+
+    gdb: GDBRemote | None = None
+    last_local_sequence = -1
+    last_local_state: tuple[int, ...] | None = None
+    slot_map: dict[str, int] = {}
+    last_remote_signature: tuple[Any, ...] | None = None
+    last_remote_publish = 0.0
+    last_snapshot = 0.0
+
+    try:
+        while True:
+            # Keep the persistent world connection independent of the local
+            # emulator connection. If either side drops, reconnect only that side.
+            try:
+                world.poll()
+                world.heartbeat_if_due()
+                now = time.monotonic()
+                if now - last_snapshot > 10.0:
+                    world._send({"type": "snapshot"})
+                    last_snapshot = now
+            except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
+                print(f"World connection issue: {error}", file=sys.stderr)
+                world.close()
+                while True:
+                    try:
+                        world = make_world()
+                        break
+                    except OSError as reconnect_error:
+                        print(f"World reconnect failed: {reconnect_error}; retrying in 2 seconds.", file=sys.stderr)
+                        time.sleep(2.0)
+                slot_map = {}
+                last_remote_signature = None
+                last_snapshot = 0.0
+                continue
+
+            if gdb is None:
+                try:
+                    gdb = GDBRemote(args.gdb_host, args.gdb_port)
+                    print("Connected to mGBA GDB server.")
+                    last_local_sequence = -1
+                    last_local_state = None
+                    last_remote_publish = 0.0
+                except OSError:
+                    time.sleep(1.0)
+                    continue
+
+            try:
+                local_sequence, local_state = read_local_state(gdb, mailbox_address)
+                if local_snapshot_changed(local_sequence, last_local_sequence,
+                                          local_state, last_local_state):
+                    last_local_sequence = local_sequence
+                    if local_state[0] and local_state != last_local_state:
+                        try:
+                            world.send_move(local_state)
+                            last_local_state = local_state
+                        except (OSError, BridgeError) as error:
+                            print(f"World send failed: {error}", file=sys.stderr)
+                            world.close()
+                            while True:
+                                try:
+                                    world = make_world()
+                                    break
+                                except OSError as reconnect_error:
+                                    print(f"World reconnect failed: {reconnect_error}; retrying in 2 seconds.", file=sys.stderr)
+                                    time.sleep(2.0)
+                            slot_map = {}
+                            last_remote_signature = None
+                            continue
+
+                signature = tuple(sorted(
+                    (pid, p.get("mapGroup"), p.get("mapNum"), p.get("x"), p.get("y"), p.get("facing"), p.get("gender"))
+                    for pid, p in world.players.items()
+                ))
+                if signature != last_remote_signature or now - last_remote_publish >= 1.0:
+                    slot_map = publish_remote_states(gdb, mailbox_address, world.players,
+                                                     world.player_id, slot_map)
+                    last_remote_signature = signature
+                    last_remote_publish = now
+                time.sleep(max(0.01, args.poll_interval))
+            except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
+                print(f"mGBA bridge issue: {error}", file=sys.stderr)
+                if gdb is not None:
+                    gdb.close()
+                    gdb = None
+                time.sleep(1.0)
+    except KeyboardInterrupt:
+        print("Stopping bridge.")
+    finally:
+        if gdb is not None:
+            gdb.close()
+        world.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--map-file", help="FireRed GNU ld map file containing gNetplayMailbox")
+    parser.add_argument("--mailbox-address", type=lambda value: int(value, 0), help="override mailbox address from map file")
+    parser.add_argument("--gdb-host", default="127.0.0.1")
+    parser.add_argument("--gdb-port", type=int, default=2345)
+    parser.add_argument("--world-host", default="127.0.0.1")
+    parser.add_argument("--world-port", type=int, default=8765)
+    parser.add_argument("--world", default="kanto")
+    parser.add_argument("--trainer-name", required=True)
+    parser.add_argument("--gender", type=int, choices=(0, 1), default=0)
+    parser.add_argument("--identity-file", default=str(Path.home() / ".firered-netplay-identity.json"))
+    parser.add_argument("--poll-interval", type=float, default=0.05)
+    args = parser.parse_args()
+    if not args.map_file and args.mailbox_address is None:
+        parser.error("provide --map-file or --mailbox-address")
+    if not 0.01 <= args.poll_interval <= 1.0:
+        parser.error("--poll-interval must be between 0.01 and 1.0 seconds")
+    run(args)
+
+
+if __name__ == "__main__":
+    main()

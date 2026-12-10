@@ -68,3 +68,12 @@ build-cmake-*/
 CMakeLists.txt
 compile_commands.json
 .porydaw/
+
+# FireRed multiplayer development state
+kanto-world.sqlite3*
+firered-netplay-identity*.json
+.firered-netplay-identity.json
+
+# Python development bridge and tests
+__pycache__/
+*.py[cod]

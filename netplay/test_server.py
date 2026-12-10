@@ -1,0 +1,184 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from server import WorldServer
+
+
+async def read_message(reader):
+    line = await asyncio.wait_for(reader.readline(), timeout=2)
+    if not line:
+        raise AssertionError("connection closed before a response arrived")
+    return json.loads(line.decode("utf-8"))
+
+
+class WorldServerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        db_path = Path(self.temp_dir.name) / "test-world.sqlite3"
+        self.server = WorldServer(db_path)
+        self.address = await self.server.start("127.0.0.1", 0)
+        self.clients = []
+
+    async def asyncTearDown(self):
+        for reader, writer in self.clients:
+            writer.close()
+        if self.clients:
+            await asyncio.gather(*(writer.wait_closed() for _, writer in self.clients), return_exceptions=True)
+        await self.server.close()
+        self.temp_dir.cleanup()
+
+    async def connect(self, name, player_id=None, resume_token=None):
+        reader, writer = await asyncio.open_connection(*self.address)
+        self.clients.append((reader, writer))
+        hello = {
+            "type": "hello",
+            "protocol": 1,
+            "world": "kanto-test",
+            "trainer": {"name": name, "gender": 0},
+        }
+        if player_id is not None:
+            hello["playerId"] = player_id
+            hello["resumeToken"] = resume_token
+        writer.write(json.dumps(hello).encode("utf-8") + b"\n")
+        await writer.drain()
+        return reader, writer, await read_message(reader)
+
+    async def test_three_players_can_join_and_fourth_is_rejected(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])  # player_joined for MISTY
+        third = await self.connect("BROCK")
+        await read_message(first[0])  # player_joined for BROCK
+        await read_message(second[0])  # player_joined for BROCK
+
+        self.assertEqual(first[2]["type"], "welcome")
+        self.assertEqual(second[2]["type"], "welcome")
+        self.assertEqual(third[2]["type"], "welcome")
+        self.assertEqual(len(third[2]["players"]), 3)
+
+        fourth = await self.connect("TRACE")
+        self.assertEqual(fourth[2]["type"], "error")
+        self.assertEqual(fourth[2]["code"], "world_full")
+
+    async def test_duplicate_resume_is_reported_as_already_online_when_world_is_full(self):
+        first = await self.connect("ASH")
+        await self.connect("MISTY")
+        await self.connect("BROCK")
+
+        duplicate = await self.connect("ASH", first[2]["playerId"], first[2]["resumeToken"])
+        self.assertEqual(duplicate[2]["type"], "error")
+        self.assertEqual(duplicate[2]["code"], "already_online")
+
+    async def test_heartbeats_keep_an_idle_player_connected(self):
+        self.server.heartbeat_timeout = 0.1
+        first = await self.connect("ASH")
+        player_id = first[2]["playerId"]
+
+        for _ in range(3):
+            first[1].write(b'{"type":"heartbeat"}\n')
+            await first[1].drain()
+            pong = await read_message(first[0])
+            self.assertEqual(pong["type"], "pong")
+            await asyncio.sleep(0.06)
+
+        self.assertIn(player_id, self.server.sessions)
+
+    async def test_heartbeat_timeout_releases_a_stale_world_slot(self):
+        self.server.heartbeat_timeout = 0.1
+        first = await self.connect("ASH")
+        player_id = first[2]["playerId"]
+
+        for _ in range(50):
+            if player_id not in self.server.sessions:
+                break
+            await asyncio.sleep(0.01)
+        self.assertNotIn(player_id, self.server.sessions)
+
+        second = await self.connect("MISTY")
+        self.assertEqual(second[2]["type"], "welcome")
+
+    async def test_movement_is_broadcast_and_acknowledged(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+
+        first[1].write(json.dumps({
+            "type": "move", "seq": 1,
+            "mapGroup": 0, "mapNum": 1, "x": 12, "y": 9, "facing": 4,
+        }).encode("utf-8") + b"\n")
+        await first[1].drain()
+
+        ack = await read_message(first[0])
+        update = await read_message(second[0])
+        self.assertEqual(ack, {"type": "state_ack", "seq": 1})
+        self.assertEqual(update["type"], "player_state")
+        self.assertEqual(update["player"]["name"], "ASH")
+        self.assertEqual(update["player"]["x"], 12)
+        self.assertEqual(update["player"]["y"], 9)
+        self.assertEqual(update["player"]["mapNum"], 1)
+
+    async def test_player_can_reconnect_and_keep_saved_position(self):
+        first = await self.connect("ASH")
+        player_id = first[2]["playerId"]
+        token = first[2]["resumeToken"]
+        first[1].write(json.dumps({
+            "type": "move", "seq": 1,
+            "mapGroup": 0, "mapNum": 2, "x": 4, "y": 7, "facing": 1,
+        }).encode("utf-8") + b"\n")
+        await first[1].drain()
+        await read_message(first[0])
+        first[1].close()
+        await first[1].wait_closed()
+        for _ in range(50):
+            if player_id not in self.server.sessions:
+                break
+            await asyncio.sleep(0.01)
+
+        resumed = await self.connect("ASH", player_id, token)
+        self.assertEqual(resumed[2]["type"], "welcome")
+        self.assertEqual(resumed[2]["playerId"], player_id)
+        saved = next(player for player in resumed[2]["players"] if player["playerId"] == player_id)
+        self.assertEqual((saved["mapNum"], saved["x"], saved["y"]), (2, 4, 7))
+
+    async def test_player_can_resume_after_server_restart(self):
+        first = await self.connect("ASH")
+        player_id = first[2]["playerId"]
+        token = first[2]["resumeToken"]
+        first[1].write(json.dumps({
+            "type": "move", "seq": 1,
+            "mapGroup": 0, "mapNum": 3, "x": 21, "y": 5, "facing": 2,
+        }).encode("utf-8") + b"\n")
+        await first[1].drain()
+        await read_message(first[0])
+        first[1].close()
+        await first[1].wait_closed()
+        for _ in range(50):
+            if player_id not in self.server.sessions:
+                break
+            await asyncio.sleep(0.01)
+
+        await self.server.close()
+        self.server = WorldServer(Path(self.temp_dir.name) / "test-world.sqlite3")
+        self.address = await self.server.start("127.0.0.1", 0)
+        resumed = await self.connect("ASH", player_id, token)
+        self.assertEqual(resumed[2]["type"], "welcome")
+        saved = next(player for player in resumed[2]["players"] if player["playerId"] == player_id)
+        self.assertEqual((saved["mapNum"], saved["x"], saved["y"]), (3, 21, 5))
+
+    async def test_invalid_coordinates_are_rejected(self):
+        first = await self.connect("ASH")
+        first[1].write(json.dumps({
+            "type": "move", "seq": 1,
+            "mapGroup": 0, "mapNum": 1, "x": 999, "y": 0, "facing": 1,
+        }).encode("utf-8") + b"\n")
+        await first[1].drain()
+        response = await read_message(first[0])
+        self.assertEqual(response["type"], "error")
+        self.assertEqual(response["code"], "invalid_field")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

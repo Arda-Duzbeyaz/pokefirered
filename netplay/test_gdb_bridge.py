@@ -1,0 +1,381 @@
+import asyncio
+import json
+import socket
+import struct
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from gdb_bridge import (
+    MAILBOX_HEADER, MAILBOX_MAGIC, MAILBOX_SIZE, MAILBOX_VERSION,
+    PLAYER_STATE, GDBRemote, assign_remote_slots, checksum, encode_packet,
+    encode_player, local_snapshot_changed, parse_map_symbol, player_hash, publish_remote_states,
+    read_local_state, WorldConnection,
+)
+from server import WorldServer
+
+
+def read_packet(conn, acknowledge=True):
+    marker = conn.recv(1)
+    if marker != b"$":
+        raise AssertionError(f"expected packet start, got {marker!r}")
+    payload = bytearray()
+    while True:
+        char = conn.recv(1)
+        if char == b"#":
+            break
+        payload.extend(char)
+    received = int(conn.recv(2), 16)
+    if checksum(payload) != received:
+        raise AssertionError("client sent an invalid packet checksum")
+    if acknowledge:
+        conn.sendall(b"+")
+    return bytes(payload)
+
+
+
+
+class BridgeWorldConnectionTests(unittest.IsolatedAsyncioTestCase):
+    def test_connect_preserves_messages_coalesced_with_welcome(self):
+        class FakeSocket:
+            def __init__(self):
+                self.chunks = [
+                    (b'{"type":"welcome","playerId":"self","resumeToken":"token",'
+                     b'"players":[]}\n{"type":"player_joined","player":'
+                     b'{"playerId":"friend","name":"MISTY","online":true}}\n')
+                ]
+                self.sent = []
+
+            def settimeout(self, _timeout):
+                pass
+
+            def setblocking(self, _blocking):
+                pass
+
+            def sendall(self, payload):
+                self.sent.append(payload)
+
+            def recv(self, _size):
+                if self.chunks:
+                    return self.chunks.pop(0)
+                raise BlockingIOError
+
+            def close(self):
+                pass
+
+        fake_socket = FakeSocket()
+        original_create_connection = socket.create_connection
+        socket.create_connection = lambda *_args, **_kwargs: fake_socket
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                client = WorldConnection("127.0.0.1", 8765, "kanto-test", "ASH", 0,
+                                         Path(directory) / "identity.json")
+                client.connect()
+                self.assertEqual(client.players, {})
+                client.poll()
+                self.assertIn("friend", client.players)
+                self.assertEqual(client.players["friend"]["name"], "MISTY")
+        finally:
+            socket.create_connection = original_create_connection
+
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.server = WorldServer(Path(self.temp_dir.name) / "bridge-world.sqlite3")
+        self.address = await self.server.start("127.0.0.1", 0)
+        self.clients = []
+
+    async def asyncTearDown(self):
+        for client in self.clients:
+            await asyncio.to_thread(client.close)
+        await self.server.close()
+        self.temp_dir.cleanup()
+
+    async def test_bridge_replaces_stale_resume_identity_after_server_rejects_it(self):
+        identity_path = Path(self.temp_dir.name) / "ash.json"
+        first = WorldConnection(*self.address, "kanto-test", "ASH", 0, identity_path)
+        await asyncio.to_thread(first.connect)
+        original_player_id = first.player_id
+        await asyncio.to_thread(first.close)
+        await asyncio.sleep(0.05)
+
+        stale_identity = json.loads(identity_path.read_text(encoding="utf-8"))
+        stale_identity["resumeToken"] = "not-the-original-token"
+        identity_path.write_text(json.dumps(stale_identity), encoding="utf-8")
+
+        resumed = WorldConnection(*self.address, "kanto-test", "ASH", 0, identity_path)
+        self.clients.append(resumed)
+        await asyncio.to_thread(resumed.connect)
+        self.assertNotEqual(resumed.player_id, original_player_id)
+        saved_identity = json.loads(identity_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved_identity["playerId"], resumed.player_id)
+        self.assertNotEqual(saved_identity["resumeToken"], "not-the-original-token")
+
+    async def test_bridge_clients_join_and_relay_a_remote_move(self):
+        first = WorldConnection(*self.address, "kanto-test", "ASH", 0,
+                                 Path(self.temp_dir.name) / "ash.json")
+        second = WorldConnection(*self.address, "kanto-test", "MISTY", 1,
+                                  Path(self.temp_dir.name) / "misty.json")
+        self.clients.extend([first, second])
+        await asyncio.to_thread(first.connect)
+        await asyncio.to_thread(second.connect)
+        await asyncio.sleep(0.05)
+        await asyncio.to_thread(first.poll)
+        self.assertEqual(len(first.players), 2)
+
+        await asyncio.to_thread(second.send_move, (1, 1, 4, 0, 1, 12, 9, 0, 0))
+        await asyncio.sleep(0.05)
+        messages = await asyncio.to_thread(first.poll)
+        state_messages = [message for message in messages if message.get("type") == "player_state"]
+        self.assertEqual(len(state_messages), 1)
+        self.assertEqual(state_messages[0]["player"]["name"], "MISTY")
+        self.assertEqual((state_messages[0]["player"]["x"], state_messages[0]["player"]["y"]), (12, 9))
+
+    async def test_three_players_each_receive_the_other_two_in_mailbox(self):
+        trainers = [
+            ("ASH", 0, (1, 0, 4, 0, 1, 10, 11, 0, 0)),
+            ("MISTY", 1, (1, 1, 3, 0, 1, 12, 9, 0, 0)),
+            ("BROCK", 0, (1, 0, 2, 0, 1, 14, 15, 0, 0)),
+        ]
+        clients_by_name = {}
+        for name, gender, _state in trainers:
+            client = WorldConnection(
+                *self.address, "kanto-test", name, gender,
+                Path(self.temp_dir.name) / f"{name.lower()}.json",
+            )
+            self.clients.append(client)
+            await asyncio.to_thread(client.connect)
+            clients_by_name[name] = client
+
+        # Allow join notifications to reach the first two clients.
+        await asyncio.sleep(0.05)
+        for client in self.clients:
+            await asyncio.to_thread(client.poll)
+
+        for name, _gender, state in trainers:
+            await asyncio.to_thread(clients_by_name[name].send_move, state)
+            await asyncio.sleep(0.05)
+            for client in self.clients:
+                await asyncio.to_thread(client.poll)
+
+        class FakeGDB:
+            def __init__(self, base):
+                self.base = base
+                self.data = bytearray(MAILBOX_SIZE)
+                MAILBOX_HEADER.pack_into(
+                    self.data, 0, MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 0
+                )
+
+            def read_memory(self, address, size):
+                start = address - self.base
+                return bytes(self.data[start:start + size])
+
+            def write_memory(self, address, data):
+                start = address - self.base
+                self.data[start:start + len(data)] = data
+
+        base = 0x0201C000
+        for name, _gender, _state in trainers:
+            client = clients_by_name[name]
+            fake_gdb = FakeGDB(base)
+            slots = publish_remote_states(
+                fake_gdb, base, client.players, client.player_id
+            )
+            self.assertEqual(len(slots), 2, name)
+            actual = {}
+            for slot, offset in enumerate((28, 40)):
+                record = PLAYER_STATE.unpack_from(fake_gdb.data, offset)
+                self.assertEqual(record[0], 1, name)
+                actual[record[8]] = (record[5], record[6])
+            # Use each remote client's own server snapshot for the authoritative
+            # position values; the two mailbox slots must match those records.
+            expected = {
+                player_hash(pid): (player["x"], player["y"])
+                for pid, player in client.players.items() if pid != client.player_id
+            }
+            self.assertEqual(actual, expected, name)
+
+
+class GDBBridgeTests(unittest.TestCase):
+    def test_local_snapshot_change_detects_sequence_reset(self):
+        previous = (1, 0, 4, 1, 2, 10, 11, 0, 0)
+        reset_state = (1, 0, 2, 1, 2, 5, 6, 0, 0)
+        self.assertTrue(local_snapshot_changed(2, 2, reset_state, previous))
+        self.assertFalse(local_snapshot_changed(3, 2, reset_state, previous))
+        self.assertFalse(local_snapshot_changed(2, 2, previous, previous))
+
+    def test_packet_checksum_and_encoding(self):
+        self.assertEqual(checksum(b"m02000000,34"), sum(b"m02000000,34") & 0xFF)
+        packet = encode_packet(b"m02000000,34")
+        self.assertTrue(packet.startswith(b"$m02000000,34#"))
+        self.assertEqual(packet[-2:], f"{checksum(b'm02000000,34'):02x}".encode())
+
+    def test_map_symbol_parser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "firered.map"
+            path.write_text(" 0x0201c120                gNetplayMailbox\n", encoding="utf-8")
+            self.assertEqual(parse_map_symbol(path), 0x0201C120)
+
+    def test_map_symbol_must_be_in_ewram(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "firered.map"
+            path.write_text(" 0x08001000                gNetplayMailbox\n", encoding="utf-8")
+            with self.assertRaises(Exception):
+                parse_map_symbol(path)
+
+    def test_mailbox_and_player_record_sizes_are_stable(self):
+        self.assertEqual(MAILBOX_HEADER.size, 16)
+        self.assertEqual(PLAYER_STATE.size, 12)
+        self.assertEqual(MAILBOX_SIZE, 52)
+        self.assertEqual(MAILBOX_HEADER.unpack(struct.pack("<IHHII", MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4)),
+                         (MAILBOX_MAGIC, MAILBOX_VERSION, MAILBOX_SIZE, 2, 4))
+
+    def test_player_encoding_and_slot_assignment(self):
+        player = {"playerId": "player-a", "gender": 1, "facing": 4,
+                  "mapGroup": 2, "mapNum": 3, "x": 10, "y": 11}
+        encoded = PLAYER_STATE.unpack(encode_player(player))
+        self.assertEqual(encoded[:8], (1, 1, 4, 2, 3, 10, 11, 0))
+        players = {"self": {}, "a": {}, "b": {}}
+        slots = assign_remote_slots(players, "self")
+        self.assertEqual(set(slots.values()), {0, 1})
+        self.assertEqual(assign_remote_slots(players, "self", slots), slots)
+
+
+    def test_gdb_remote_memory_write_round_trip(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        host, port = listener.getsockname()
+
+        def fake_stub():
+            conn, _ = listener.accept()
+            try:
+                request = read_packet(conn)
+                self.assertEqual(request, b"M2000000,4:01020304")
+                conn.sendall(b"+" + encode_packet(b"OK"))
+                self.assertEqual(conn.recv(1), b"+")
+            finally:
+                conn.close()
+                listener.close()
+
+        thread = threading.Thread(target=fake_stub, daemon=True)
+        thread.start()
+        client = GDBRemote(host, port)
+        try:
+            client.write_memory(0x02000000, b"\x01\x02\x03\x04")
+        finally:
+            client.close()
+        thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+
+    def test_mailbox_read_and_remote_publish_use_seqlock(self):
+        class FakeGDB:
+            def __init__(self, base, data):
+                self.base = base
+                self.data = bytearray(data)
+
+            def read_memory(self, address, size):
+                start = address - self.base
+                return bytes(self.data[start:start + size])
+
+            def write_memory(self, address, data):
+                start = address - self.base
+                self.data[start:start + len(data)] = data
+
+        base = 0x0201C120
+        mailbox = bytearray(MAILBOX_SIZE)
+        MAILBOX_HEADER.pack_into(mailbox, 0, MAILBOX_MAGIC, MAILBOX_VERSION,
+                                 MAILBOX_SIZE, 2, 0)
+        PLAYER_STATE.pack_into(mailbox, 16, 1, 0, 4, 1, 2, 10, 11, 0, 0)
+        gdb = FakeGDB(base, mailbox)
+
+        sequence, local = read_local_state(gdb, base)
+        self.assertEqual(sequence, 2)
+        self.assertEqual(local[:7], (1, 0, 4, 1, 2, 10, 11))
+
+        players = {
+            "local": {"playerId": "local"},
+            "remote-a": {"playerId": "remote-a", "gender": 1, "facing": 3,
+                          "mapGroup": 2, "mapNum": 4, "x": 20, "y": 21},
+            "remote-b": {"playerId": "remote-b", "gender": 0, "facing": 1,
+                          "mapGroup": 2, "mapNum": 4, "x": 22, "y": 23},
+        }
+        slots = publish_remote_states(gdb, base, players, "local")
+        self.assertEqual(set(slots.values()), {0, 1})
+        _, _, _, _, remote_sequence = MAILBOX_HEADER.unpack_from(gdb.data)
+        self.assertEqual(remote_sequence, 2)
+        remote0 = PLAYER_STATE.unpack_from(gdb.data, 28)
+        remote1 = PLAYER_STATE.unpack_from(gdb.data, 40)
+        self.assertEqual(remote0[0], 1)
+        self.assertEqual(remote1[0], 1)
+
+        publish_remote_states(gdb, base, {"local": {"playerId": "local"}}, "local", slots)
+        _, _, _, _, remote_sequence = MAILBOX_HEADER.unpack_from(gdb.data)
+        self.assertEqual(remote_sequence, 4)
+        self.assertEqual(PLAYER_STATE.unpack_from(gdb.data, 28)[0], 0)
+        self.assertEqual(PLAYER_STATE.unpack_from(gdb.data, 40)[0], 0)
+
+    def test_gdb_remote_supports_no_ack_mode_without_sending_ack(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        host, port = listener.getsockname()
+
+        received = []
+
+        def fake_stub():
+            conn, _ = listener.accept()
+            try:
+                request = read_packet(conn, acknowledge=False)
+                self.assertEqual(request, b"qAttached")
+                conn.sendall(encode_packet(b"1"))
+                conn.settimeout(0.1)
+                try:
+                    received.append(conn.recv(1))
+                except socket.timeout:
+                    received.append(b"")
+            finally:
+                conn.close()
+                listener.close()
+
+        thread = threading.Thread(target=fake_stub, daemon=True)
+        thread.start()
+        client = GDBRemote(host, port)
+        self.assertEqual(client.command("qAttached"), "1")
+        thread.join(timeout=2)
+        client.close()
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(received, [b""])
+
+    def test_gdb_remote_memory_read_round_trip(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        host, port = listener.getsockname()
+        expected = bytes(range(16))
+
+        def fake_stub():
+            conn, _ = listener.accept()
+            try:
+                request = read_packet(conn)
+                self.assertEqual(request, b"m2000000,10")
+                response = expected.hex().encode()
+                conn.sendall(b"+" + encode_packet(response))
+                self.assertEqual(conn.recv(1), b"+")
+            finally:
+                conn.close()
+                listener.close()
+
+        thread = threading.Thread(target=fake_stub, daemon=True)
+        thread.start()
+        client = GDBRemote(host, port)
+        try:
+            self.assertEqual(client.read_memory(0x02000000, 16), expected)
+        finally:
+            client.close()
+        thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

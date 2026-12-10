@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""Small authoritative presence/state relay for the FireRed multiplayer prototype.
+
+This is a transport/backend prototype, not yet connected to the GBA ROM or emulator.
+It deliberately uses only the Python standard library so it is easy to run locally.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+PROTOCOL_VERSION = 1
+MAX_LINE_BYTES = 4096
+MAX_PLAYERS_PER_WORLD = 3
+MAX_TRAINER_NAME_LENGTH = 7  # FireRed's PLAYER_NAME_LENGTH
+CLIENT_HEARTBEAT_TIMEOUT_SECONDS = 30.0
+WORLD_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+class ProtocolError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class ClientSession:
+    player_id: str
+    world_id: str
+    trainer_name: str
+    gender: int
+    writer: asyncio.StreamWriter
+    last_seq: int = 0
+    last_update_at: float = 0.0
+
+
+class WorldServer:
+    """Persistent player records with live, per-world presence."""
+
+    def __init__(self, database: str | Path = "kanto-world.sqlite3",
+                 heartbeat_timeout: float = CLIENT_HEARTBEAT_TIMEOUT_SECONDS):
+        if heartbeat_timeout <= 0:
+            raise ValueError("heartbeat_timeout must be positive")
+        self.database = str(database)
+        self.heartbeat_timeout = heartbeat_timeout
+        self.db = sqlite3.connect(self.database)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self._create_schema()
+        # Presence is process-local. A server restart marks old sockets offline;
+        # saved identities and last-known positions remain available for resume.
+        self.db.execute("UPDATE players SET online = 0")
+        self.db.commit()
+        self.sessions: dict[str, ClientSession] = {}
+        self.listener: asyncio.AbstractServer | None = None
+
+    def _create_schema(self) -> None:
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS players (
+                player_id TEXT PRIMARY KEY,
+                world_id TEXT NOT NULL,
+                resume_hash TEXT NOT NULL,
+                trainer_name TEXT NOT NULL,
+                gender INTEGER NOT NULL CHECK (gender IN (0, 1)),
+                map_group INTEGER NOT NULL DEFAULT 0,
+                map_num INTEGER NOT NULL DEFAULT 0,
+                x INTEGER NOT NULL DEFAULT 0,
+                y INTEGER NOT NULL DEFAULT 0,
+                facing INTEGER NOT NULL DEFAULT 1,
+                online INTEGER NOT NULL DEFAULT 0,
+                last_seen INTEGER NOT NULL
+            )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS players_world_online ON players(world_id, online)"
+        )
+        self.db.commit()
+
+    async def start(self, host: str = "127.0.0.1", port: int = 8765) -> tuple[str, int]:
+        self.listener = await asyncio.start_server(
+            self._handle_client, host, port, limit=MAX_LINE_BYTES + 1
+        )
+        socket = self.listener.sockets[0]
+        address = socket.getsockname()
+        return str(address[0]), int(address[1])
+
+    async def close(self) -> None:
+        if self.listener is not None:
+            self.listener.close()
+            await self.listener.wait_closed()
+            self.listener = None
+        writers = [session.writer for session in self.sessions.values()]
+        for writer in writers:
+            writer.close()
+        if writers:
+            await asyncio.gather(*(w.wait_closed() for w in writers), return_exceptions=True)
+        self.db.close()
+
+    @staticmethod
+    def _integer(value: Any, minimum: int, maximum: int, field: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+            raise ProtocolError("invalid_field", f"{field} must be an integer from {minimum} to {maximum}")
+        return value
+
+    @staticmethod
+    def _trainer_name(value: Any) -> str:
+        if not isinstance(value, str):
+            raise ProtocolError("invalid_trainer", "trainer.name must be text")
+        name = " ".join(value.strip().split())
+        if not name or len(name) > MAX_TRAINER_NAME_LENGTH:
+            raise ProtocolError("invalid_trainer", f"trainer.name must be 1-{MAX_TRAINER_NAME_LENGTH} characters")
+        if any(ord(char) < 32 or ord(char) == 127 for char in name):
+            raise ProtocolError("invalid_trainer", "trainer.name contains control characters")
+        return name
+
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _decode_line(raw: bytes) -> dict[str, Any]:
+        if not raw or len(raw) > MAX_LINE_BYTES:
+            raise ProtocolError("message_too_large", "message must be a non-empty JSON line under 4096 bytes")
+        try:
+            message = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ProtocolError("invalid_json", "message must be valid UTF-8 JSON")
+        if not isinstance(message, dict):
+            raise ProtocolError("invalid_message", "message must be a JSON object")
+        return message
+
+    async def _send(self, writer: asyncio.StreamWriter, message: dict[str, Any]) -> None:
+        payload = json.dumps(message, separators=(",", ":"), ensure_ascii=True).encode("utf-8") + b"\n"
+        writer.write(payload)
+        await writer.drain()
+
+    async def _broadcast(
+        self,
+        world_id: str,
+        message: dict[str, Any],
+        exclude_player_id: str | None = None,
+    ) -> None:
+        recipients = [
+            session.writer
+            for player_id, session in self.sessions.items()
+            if session.world_id == world_id and player_id != exclude_player_id
+        ]
+        if recipients:
+            await asyncio.gather(
+                *(self._send(writer, message) for writer in recipients),
+                return_exceptions=True,
+            )
+
+    def _public_player(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "playerId": row["player_id"],
+            "name": row["trainer_name"],
+            "gender": row["gender"],
+            "mapGroup": row["map_group"],
+            "mapNum": row["map_num"],
+            "x": row["x"],
+            "y": row["y"],
+            "facing": row["facing"],
+            "online": bool(row["online"]),
+        }
+
+    def _snapshot(self, world_id: str) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT * FROM players WHERE world_id = ? AND online = 1 ORDER BY last_seen, player_id",
+            (world_id,),
+        ).fetchall()
+        return [self._public_player(row) for row in rows]
+
+    def _join(self, hello: dict[str, Any], writer: asyncio.StreamWriter) -> tuple[ClientSession, str, str]:
+        if hello.get("protocol") != PROTOCOL_VERSION:
+            raise ProtocolError("protocol_mismatch", f"server requires protocol {PROTOCOL_VERSION}")
+        world_id = hello.get("world", "kanto")
+        if not isinstance(world_id, str) or not WORLD_RE.fullmatch(world_id):
+            raise ProtocolError("invalid_world", "world must be 1-32 letters, digits, underscores or hyphens")
+
+        player_id = hello.get("playerId")
+        resume_token = hello.get("resumeToken")
+        trainer = hello.get("trainer", {})
+        if not isinstance(trainer, dict):
+            raise ProtocolError("invalid_trainer", "trainer must be an object")
+
+        now = int(time.time())
+        if player_id is None and resume_token is None:
+            name = self._trainer_name(trainer.get("name"))
+            gender = self._integer(trainer.get("gender", 0), 0, 1, "trainer.gender")
+            active_count = sum(1 for session in self.sessions.values() if session.world_id == world_id)
+            if active_count >= MAX_PLAYERS_PER_WORLD:
+                raise ProtocolError("world_full", f"this world already has {MAX_PLAYERS_PER_WORLD} active players")
+            player_id = str(uuid.uuid4())
+            resume_token = secrets.token_urlsafe(32)
+            self.db.execute(
+                """INSERT INTO players
+                   (player_id, world_id, resume_hash, trainer_name, gender, online, last_seen)
+                   VALUES (?, ?, ?, ?, ?, 1, ?)""",
+                (player_id, world_id, self._token_hash(resume_token), name, gender, now),
+            )
+        elif isinstance(player_id, str) and isinstance(resume_token, str):
+            # Report a duplicate login consistently, even when the world is full.
+            if player_id in self.sessions:
+                raise ProtocolError("already_online", "that trainer is already connected")
+            row = self.db.execute(
+                "SELECT * FROM players WHERE player_id = ? AND world_id = ?",
+                (player_id, world_id),
+            ).fetchone()
+            if row is None or not hmac.compare_digest(row["resume_hash"], self._token_hash(resume_token)):
+                raise ProtocolError("resume_denied", "player ID or resume token is not valid")
+            name = self._trainer_name(trainer.get("name", row["trainer_name"]))
+            gender = self._integer(trainer.get("gender", row["gender"]), 0, 1, "trainer.gender")
+            active_count = sum(1 for session in self.sessions.values() if session.world_id == world_id)
+            if active_count >= MAX_PLAYERS_PER_WORLD:
+                raise ProtocolError("world_full", f"this world already has {MAX_PLAYERS_PER_WORLD} active players")
+            self.db.execute(
+                "UPDATE players SET trainer_name = ?, gender = ?, online = 1, last_seen = ? WHERE player_id = ?",
+                (name, gender, now, player_id),
+            )
+        else:
+            raise ProtocolError("invalid_resume", "send both playerId and resumeToken, or neither")
+
+        self.db.commit()
+        session = ClientSession(player_id, world_id, name, gender, writer)
+        self.sessions[player_id] = session
+        return session, resume_token, world_id
+
+    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        session: ClientSession | None = None
+        try:
+            raw = await asyncio.wait_for(reader.readline(), timeout=10)
+            hello = self._decode_line(raw)
+            if hello.get("type") != "hello":
+                raise ProtocolError("hello_required", "first message must be hello")
+            session, resume_token, world_id = self._join(hello, writer)
+            await self._send(writer, {
+                "type": "welcome",
+                "protocol": PROTOCOL_VERSION,
+                "playerId": session.player_id,
+                "resumeToken": resume_token,
+                "world": world_id,
+                "maxPlayers": MAX_PLAYERS_PER_WORLD,
+                "players": self._snapshot(world_id),
+            })
+            await self._broadcast(
+                world_id,
+                {"type": "player_joined", "player": self._player_by_id(session.player_id)},
+                exclude_player_id=session.player_id,
+            )
+
+            while True:
+                raw = await asyncio.wait_for(reader.readline(), timeout=self.heartbeat_timeout)
+                if not raw:
+                    break
+                message = self._decode_line(raw)
+                if await self._handle_message(session, message) is False:
+                    break
+        except ProtocolError as error:
+            try:
+                await self._send(writer, {"type": "error", "code": error.code, "message": error.message})
+            except (ConnectionError, asyncio.CancelledError):
+                pass
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, ValueError):
+            pass
+        finally:
+            if session is not None:
+                await self._leave(session)
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except ConnectionError:
+                pass
+
+    def _player_by_id(self, player_id: str) -> dict[str, Any]:
+        row = self.db.execute("SELECT * FROM players WHERE player_id = ?", (player_id,)).fetchone()
+        return self._public_player(row)
+
+    async def _handle_message(self, session: ClientSession, message: dict[str, Any]) -> bool:
+        message_type = message.get("type")
+        if message_type == "heartbeat":
+            now = int(time.time())
+            self.db.execute("UPDATE players SET last_seen = ? WHERE player_id = ?",
+                            (now, session.player_id))
+            self.db.commit()
+            await self._send(session.writer, {"type": "pong", "time": now})
+            return True
+        if message_type == "snapshot":
+            await self._send(session.writer, {"type": "snapshot", "players": self._snapshot(session.world_id)})
+            return True
+        if message_type == "leave":
+            return False
+        if message_type != "move":
+            raise ProtocolError("unknown_message", "supported messages are heartbeat, snapshot, move and leave")
+
+        sequence = self._integer(message.get("seq"), 1, 2**31 - 1, "seq")
+        if sequence <= session.last_seq:
+            raise ProtocolError("stale_sequence", "move sequence must increase for each player")
+        now = time.monotonic()
+        if session.last_update_at and now - session.last_update_at < 0.025:
+            raise ProtocolError("rate_limited", "movement updates are limited to 40 per second")
+
+        map_group = self._integer(message.get("mapGroup"), 0, 255, "mapGroup")
+        map_num = self._integer(message.get("mapNum"), 0, 255, "mapNum")
+        x = self._integer(message.get("x"), 0, 255, "x")
+        y = self._integer(message.get("y"), 0, 255, "y")
+        facing = self._integer(message.get("facing"), 1, 4, "facing")
+        self.db.execute(
+            """UPDATE players SET map_group = ?, map_num = ?, x = ?, y = ?, facing = ?,
+               last_seen = ? WHERE player_id = ?""",
+            (map_group, map_num, x, y, facing, int(time.time()), session.player_id),
+        )
+        self.db.commit()
+        session.last_seq = sequence
+        session.last_update_at = now
+        state = self._player_by_id(session.player_id)
+        await self._send(session.writer, {"type": "state_ack", "seq": sequence})
+        await self._broadcast(
+            session.world_id,
+            {"type": "player_state", "seq": sequence, "player": state},
+            exclude_player_id=session.player_id,
+        )
+        return True
+
+    async def _leave(self, session: ClientSession) -> None:
+        if self.sessions.pop(session.player_id, None) is None:
+            return
+        self.db.execute(
+            "UPDATE players SET online = 0, last_seen = ? WHERE player_id = ?",
+            (int(time.time()), session.player_id),
+        )
+        self.db.commit()
+        await self._broadcast(
+            session.world_id,
+            {"type": "player_left", "playerId": session.player_id},
+        )
+
+
+async def _run_server(host: str, port: int, database: str) -> None:
+    server = WorldServer(database)
+    address = await server.start(host, port)
+    print(f"Kanto multiplayer prototype listening on {address[0]}:{address[1]}")
+    print(f"SQLite database: {Path(database).resolve()}")
+    assert server.listener is not None
+    try:
+        async with server.listener:
+            await server.listener.serve_forever()
+    finally:
+        await server.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost only)")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--db", default="kanto-world.sqlite3")
+    args = parser.parse_args()
+    asyncio.run(_run_server(args.host, args.port, args.db))
+
+
+if __name__ == "__main__":
+    main()

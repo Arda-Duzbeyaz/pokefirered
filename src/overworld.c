@@ -28,6 +28,7 @@
 #include "map_preview_screen.h"
 #include "metatile_behavior.h"
 #include "money.h"
+#include "netplay.h"
 #include "new_game.h"
 #include "new_menu_helpers.h"
 #include "overworld.h"
@@ -1453,7 +1454,12 @@ void CB1_Overworld(void)
         if (QL_GetPlaybackState() == QL_PLAYBACK_STATE_RUNNING || gQuestLogState == QL_STATE_PLAYBACK)
             DoCB1_Overworld_QuestLogPlayback();
         else
+        {
             DoCB1_Overworld(gMain.newKeys, gMain.heldKeys);
+            /* The native link/Union Room system owns these avatar slots. */
+            if (gFieldLinkPlayerCount == 0)
+                Netplay_Update();
+        }
     }
 }
 
@@ -3329,6 +3335,145 @@ static void DestroyLinkPlayerObject(u8 linkPlayerId)
     objEvent->active = FALSE;
 }
 
+/* Internet players reuse FireRed's existing linked-trainer avatar graphics. */
+bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender, u8 facing)
+{
+    struct LinkPlayerObjectEvent *linkPlayerObjEvent;
+    struct ObjectEvent *objEvent;
+    u8 objEventId;
+
+    if (remotePlayerId >= NETPLAY_REMOTE_PLAYER_COUNT || gender > 1
+        || facing < DIR_SOUTH || facing > DIR_EAST)
+        return FALSE;
+
+    linkPlayerObjEvent = &gLinkPlayerObjectEvents[remotePlayerId];
+
+    /* A trainer can be on a different map when the local player warps. */
+    if (linkPlayerObjEvent->active)
+    {
+        objEventId = linkPlayerObjEvent->objEventId;
+        if (objEventId >= OBJECT_EVENTS_COUNT)
+        {
+            ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
+        }
+        else
+        {
+            objEvent = &gObjectEvents[objEventId];
+            if (!objEvent->active)
+            {
+                ZeroLinkPlayerObjectEvent(linkPlayerObjEvent);
+            }
+            else if (gSaveBlock1Ptr != NULL
+                && (objEvent->mapGroup != gSaveBlock1Ptr->location.mapGroup
+                    || objEvent->mapNum != gSaveBlock1Ptr->location.mapNum))
+            {
+                /* Recreate at the remote trainer's coordinates on this map. */
+                DestroyLinkPlayerObject(remotePlayerId);
+            }
+        }
+    }
+
+    if (!linkPlayerObjEvent->active)
+    {
+        if (GetFirstInactiveObjectEventId() == OBJECT_EVENTS_COUNT)
+            return FALSE;
+        SpawnLinkPlayerObjectEvent(remotePlayerId, x, y, gender);
+        CreateLinkPlayerSprite(remotePlayerId, VERSION_FIRE_RED);
+        if (!linkPlayerObjEvent->active)
+            return FALSE;
+    }
+
+    objEventId = linkPlayerObjEvent->objEventId;
+    if (objEventId >= OBJECT_EVENTS_COUNT)
+        return FALSE;
+    objEvent = &gObjectEvents[objEventId];
+    if (!objEvent->active)
+        return FALSE;
+
+    linkGender(objEvent) = gender;
+    if (objEvent->spriteId == MAX_SPRITES)
+    {
+        CreateLinkPlayerSprite(remotePlayerId, VERSION_FIRE_RED);
+        if (objEvent->spriteId == MAX_SPRITES)
+            return FALSE;
+    }
+
+    if (objEvent->currentCoords.x != x || objEvent->currentCoords.y != y)
+    {
+        s16 expectedX = objEvent->currentCoords.x;
+        s16 expectedY = objEvent->currentCoords.y;
+        s16 deltaX;
+        s16 deltaY;
+        u8 movementDirection = DIR_NONE;
+
+        /* Finish an in-flight tile step before accepting the next server tile. */
+        while (objEvent->directionSequenceIndex != 0)
+        {
+            objEvent->directionSequenceIndex--;
+            MoveCoords(linkDirection(objEvent), &objEvent->initialCoords.x, &objEvent->initialCoords.y);
+        }
+        ShiftStillObjectEventCoords(objEvent);
+        linkPlayerObjEvent->movementMode = MOVEMENT_MODE_FREE;
+
+        /* The direction travelled is not necessarily the direction the trainer faces. */
+        deltaX = x - expectedX;
+        deltaY = y - expectedY;
+        if (deltaX == 0 && deltaY == 1)
+            movementDirection = DIR_SOUTH;
+        else if (deltaX == 0 && deltaY == -1)
+            movementDirection = DIR_NORTH;
+        else if (deltaX == -1 && deltaY == 0)
+            movementDirection = DIR_WEST;
+        else if (deltaX == 1 && deltaY == 0)
+            movementDirection = DIR_EAST;
+
+        if (movementDirection != DIR_NONE)
+        {
+            /* Reuse FireRed's 16-frame linked-trainer walk animation. */
+            SetLinkPlayerObjectRange(remotePlayerId, movementDirection);
+            objEvent->directionSequenceIndex = 16;
+            ShiftObjectEventCoords(objEvent, x, y);
+            ObjectEventUpdateElevation(objEvent);
+            linkPlayerObjEvent->movementMode = MOVEMENT_MODE_FROZEN;
+        }
+        else
+        {
+            /* A warp or non-adjacent update should snap, not walk across the map. */
+            InitLinkPlayerObjectEventPos(objEvent, x, y);
+            SetLinkPlayerObjectRange(remotePlayerId, facing);
+        }
+    }
+    else if (objEvent->directionSequenceIndex != 0)
+    {
+        objEvent->directionSequenceIndex--;
+        MoveCoords(linkDirection(objEvent), &objEvent->initialCoords.x, &objEvent->initialCoords.y);
+        if (objEvent->directionSequenceIndex == 0)
+        {
+            ShiftStillObjectEventCoords(objEvent);
+            linkPlayerObjEvent->movementMode = MOVEMENT_MODE_FREE;
+            SetLinkPlayerObjectRange(remotePlayerId, facing);
+        }
+    }
+    else
+    {
+        linkPlayerObjEvent->movementMode = MOVEMENT_MODE_FREE;
+        SetLinkPlayerObjectRange(remotePlayerId, facing);
+    }
+
+    if (gSaveBlock1Ptr != NULL)
+    {
+        objEvent->mapGroup = gSaveBlock1Ptr->location.mapGroup;
+        objEvent->mapNum = gSaveBlock1Ptr->location.mapNum;
+    }
+    return objEvent->spriteId != MAX_SPRITES;
+}
+
+void Overworld_RemoveNetplayTrainer(u8 remotePlayerId)
+{
+    if (remotePlayerId < NETPLAY_REMOTE_PLAYER_COUNT && gLinkPlayerObjectEvents[remotePlayerId].active)
+        DestroyLinkPlayerObject(remotePlayerId);
+}
+
 // Returns the spriteId corresponding to this player.
 static u8 GetSpriteForLinkedPlayer(u8 linkPlayerId)
 {
@@ -3532,6 +3677,9 @@ static void CreateLinkPlayerSprite(u8 linkPlayerId, u8 gameVersion)
         {
             objEvent->spriteId = CreateObjectGraphicsSprite(GetRSAvatarGraphicsIdByGender(linkGender(objEvent)), SpriteCB_LinkPlayer, 0, 0, 0);
         }
+
+        if (objEvent->spriteId == MAX_SPRITES)
+            return;
 
         sprite = &gSprites[objEvent->spriteId];
         sprite->coordOffsetEnabled = TRUE;
