@@ -18,6 +18,7 @@
 #include "overworld.h"
 #include "new_menu_helpers.h"
 #include "link.h"
+#include "netplay.h"
 #include "graphics.h"
 #include "strings.h"
 #include "help_system.h"
@@ -115,6 +116,7 @@ EWRAM_DATA u32 gBerryBlenderKeySendAttempts = 0;
 EWRAM_DATA u16 gBlockRecvBuffer[MAX_RFU_PLAYERS][BLOCK_BUFFER_SIZE / 2] = {};
 EWRAM_DATA u8 gBlockSendBuffer[BLOCK_BUFFER_SIZE] = {};
 static EWRAM_DATA bool8 sLinkOpen = FALSE;
+static bool8 sNetplayLinkMode;
 EWRAM_DATA u16 gLinkType = 0;
 static EWRAM_DATA u16 sTimeOutCounter = 0;
 EWRAM_DATA struct LinkPlayer gLocalLinkPlayer = {};
@@ -371,7 +373,8 @@ void InitLink(void)
         gSendCmd[i] = LINKCMD_NONE;
 
     sLinkOpen = TRUE;
-    EnableSerial();
+    if (!sNetplayLinkMode)
+        EnableSerial();
 }
 
 void Task_TriggerHandshake(u8 taskId)
@@ -389,7 +392,16 @@ void OpenLink(void)
 
     if (!gWirelessCommType)
     {
-        ResetSerial();
+        sNetplayLinkMode = Netplay_LinkBegin(gLinkType);
+        if (sNetplayLinkMode)
+        {
+            memset(&gLink, 0, sizeof(gLink));
+            gLinkStatus = 0;
+        }
+        else
+        {
+            ResetSerial();
+        }
         InitLink();
         gLinkCallback = LinkCB_RequestPlayerDataExchange;
         gLinkVSyncDisabled = FALSE;
@@ -421,8 +433,12 @@ void CloseLink(void)
     gReceivedRemoteLinkPlayers = FALSE;
     if (gWirelessCommType)
         LinkRfu_Shutdown();
+    else if (sNetplayLinkMode)
+        Netplay_LinkEnd();
     sLinkOpen = FALSE;
-    DisableSerial();
+    if (!sNetplayLinkMode)
+        DisableSerial();
+    sNetplayLinkMode = FALSE;
 }
 
 static void TestBlockTransfer(u8 unused0, u8 unused1, u8 unused2)
@@ -966,6 +982,8 @@ u8 GetMultiplayerId(void)
 {
     if (gWirelessCommType == 1)
         return Rfu_GetMultiplayerId();
+    if (sNetplayLinkMode)
+        return gLink.localId;
 
     return SIO_MULTI_CNT->id;
 }
@@ -1581,11 +1599,15 @@ static void CB2_PrintErrorMessage(void)
 
 bool8 GetSioMultiSI(void)
 {
+    if (sNetplayLinkMode)
+        return gLink.localId != 0;
     return (REG_SIOCNT & SIO_MULTI_SI) != 0;
 }
 
 static bool8 IsSioMultiMaster(void)
 {
+    if (sNetplayLinkMode)
+        return gLink.isMaster == LINK_MASTER;
     return (REG_SIOCNT & SIO_MULTI_SD) && !(REG_SIOCNT & SIO_MULTI_SI);
 }
 
@@ -1761,13 +1783,85 @@ static void EnableSerial(void)
 
 void ResetSerial(void)
 {
+    if (sNetplayLinkMode)
+        return;
     EnableSerial();
     DisableSerial();
+}
+
+static u32 NetplayLinkMain1(u8 *shouldAdvanceLinkState, u16 *sendCmd, u16 (*recvCmds)[CMD_LENGTH])
+{
+    struct NetplayLinkRxPacket frame;
+    u8 localId, playerCount;
+    u8 i, j;
+    u8 index;
+    u32 retVal;
+
+    if (!Netplay_LinkGetSession(&localId, &playerCount))
+    {
+        memset(recvCmds, 0, sizeof(u16) * MAX_RFU_PLAYERS * CMD_LENGTH);
+        *shouldAdvanceLinkState = 0;
+        return 0;
+    }
+
+    gLink.state = LINK_STATE_CONN_ESTABLISHED;
+    gLink.localId = localId;
+    gLink.playerCount = playerCount;
+    gLink.isMaster = (localId == 0) ? LINK_MASTER : LINK_SLAVE;
+    gLink.hardwareError = FALSE;
+    gLink.badChecksum = FALSE;
+    gLink.queueFull = QUEUE_FULL_NONE;
+    gLink.lag = LAG_NONE;
+    gLink.link_field_F = 0;
+
+    /* One complete native FireRed command frame is sent for each game frame. */
+    if (!Netplay_LinkPushFrame(sendCmd))
+        gLink.queueFull = QUEUE_FULL_SEND;
+    for (i = 0; i < CMD_LENGTH; i++)
+        sendCmd[i] = 0;
+
+    /* Move complete remote cable frames into FireRed's existing receive queue. */
+    while (Netplay_LinkPopFrame(&frame))
+    {
+        if (gLink.recvQueue.count >= QUEUE_CAPACITY)
+        {
+            gLink.queueFull = QUEUE_FULL_RECV;
+            break;
+        }
+        index = gLink.recvQueue.pos + gLink.recvQueue.count;
+        if (index >= QUEUE_CAPACITY)
+            index -= QUEUE_CAPACITY;
+        for (i = 0; i < MAX_LINK_PLAYERS; i++)
+        {
+            for (j = 0; j < CMD_LENGTH; j++)
+                gLink.recvQueue.data[i][j][index] = frame.words[i][j];
+        }
+        gLink.recvQueue.count++;
+    }
+
+    DequeueRecvCmds(recvCmds);
+    gLink.sendQueue.count = Netplay_LinkGetTxPending();
+    gLastSendQueueCount = gLink.sendQueue.count;
+    gLastRecvQueueCount = gLink.recvQueue.count;
+    *shouldAdvanceLinkState = 0;
+
+    retVal = localId | (playerCount << LINK_STAT_PLAYER_COUNT_SHIFT);
+    retVal |= LINK_STAT_CONN_ESTABLISHED;
+    if (gLink.isMaster == LINK_MASTER)
+        retVal |= LINK_STAT_MASTER;
+    if (gLink.receivedNothing)
+        retVal |= LINK_STAT_RECEIVED_NOTHING;
+    if (gLink.queueFull)
+        retVal |= gLink.queueFull << LINK_STAT_ERROR_QUEUE_FULL_SHIFT;
+    return retVal;
 }
 
 u32 LinkMain1(u8 *shouldAdvanceLinkState, u16 *sendCmd, u16 (*recvCmds)[CMD_LENGTH])
 {
     u32 retVal;
+
+    if (sNetplayLinkMode)
+        return NetplayLinkMain1(shouldAdvanceLinkState, sendCmd, recvCmds);
     u32 retVal2;
 
     switch (gLink.state)
@@ -1948,6 +2042,8 @@ static void DequeueRecvCmds(u16 (*recvCmds)[CMD_LENGTH])
 
 void LinkVSync(void)
 {
+    if (sNetplayLinkMode)
+        return;
     if (gLink.isMaster)
     {
         switch (gLink.state)
@@ -1989,12 +2085,16 @@ void LinkVSync(void)
 
 void Timer3Intr(void)
 {
+    if (sNetplayLinkMode)
+        return;
     StopTimer();
     StartTransfer();
 }
 
 void SerialCB(void)
 {
+    if (sNetplayLinkMode)
+        return;
     gLink.localId = SIO_MULTI_CNT->id;
     switch (gLink.state)
     {
