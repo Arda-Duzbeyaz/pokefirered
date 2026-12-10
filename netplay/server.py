@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Small authoritative presence/state relay for the FireRed multiplayer prototype.
+"""Presence/state relay for the FireRed multiplayer prototype.
 
-This is a transport/backend prototype, not yet connected to the GBA ROM or emulator.
-It deliberately uses only the Python standard library so it is easy to run locally.
+The desktop bridge reads and writes the ROM's EWRAM mailbox through mGBA's local
+GDB server, then sends trainer presence and movement here for relay to the
+other players. The server does not simulate the game or own individual saves.
+It deliberately uses only the Python standard library so it is easy to run
+locally.
 """
 from __future__ import annotations
 
