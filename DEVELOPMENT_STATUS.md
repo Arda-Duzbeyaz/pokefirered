@@ -6,13 +6,13 @@ Updated: 10 December 2026
 
 - The multiplayer overlay is committed on
   `multiplayer/online-foundation`.
-- The 52-byte EWRAM mailbox is shared by the ROM and desktop bridge.
-- The game has two remote trainer slots using FireRed's linked-player avatar
+- The 64-byte EWRAM mailbox is shared by the ROM and desktop bridge.
+- The game has three remote trainer slots using FireRed's linked-player avatar
   graphics and movement animation.
 - The overworld publishes local trainer map, tile position, facing, and gender.
 - Remote avatars are shown only on the same map group/map number as the local
   player, allowing each save to enter gyms/buildings independently.
-- The TCP world server supports up to three players total, SQLite-backed
+- The TCP world server supports up to four players total, SQLite-backed
   trainer identities, resume tokens, heartbeats, and reconnect after a server
   restart.
 - The mGBA GDB bridge reads and writes the mailbox and reconnects the world
@@ -49,7 +49,7 @@ test.
 1. Package the ROM, linker map, Python server/bridge, and Windows helpers into
    one easy-to-extract build artifact.
 2. Complete a two-instance mGBA local test and fix any runtime problems.
-3. Complete a three-instance test and verify offline play, map transitions,
+3. Complete a four-instance test and verify offline play, map transitions,
    and reconnect.
 4. Add secure remote connectivity for friends on different networks.
 5. Implement battle sessions using FireRed's native link-battle engine with a
