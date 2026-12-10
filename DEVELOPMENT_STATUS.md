@@ -58,8 +58,10 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   `sNetplayTrainerObjectEventIds` therefore was not applied at runtime:
   its zero value could be mistaken for object event 0 (the local trainer).
   Removal now requires an active matching remote link slot and explicitly
-  protects the local player's object-event ID. Tracking is initialised and
-  stale remote avatars are safely cleaned by `Netplay_Init`.
+  protects the local player's object-event ID. A runtime-initialised flag also
+  prevents native link cleanup from treating the zero-filled EWRAM table as
+  valid before netplay has initialised. Tracking is initialised and stale
+  remote avatars are safely cleaned by `Netplay_Init`.
 - This is a source-level root-cause fix; the new ROM build and standalone
   plus two-instance gameplay regression checks are pending.
 

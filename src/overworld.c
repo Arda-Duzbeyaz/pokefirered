@@ -102,9 +102,8 @@ static EWRAM_DATA struct WarpData sFixedHoleWarp = {};
 static EWRAM_DATA struct InitialPlayerAvatarState sInitialPlayerAvatarState = {};
 /* Netplay avatars share FireRed's link-player movement helpers, but their
  * object-event IDs must survive independently of the native link slot array. */
-static EWRAM_DATA u8 sNetplayTrainerObjectEventIds[NETPLAY_REMOTE_PLAYER_COUNT] = {
-    OBJECT_EVENTS_COUNT, OBJECT_EVENTS_COUNT, OBJECT_EVENTS_COUNT
-};
+static EWRAM_DATA u8 sNetplayTrainerObjectEventIds[NETPLAY_REMOTE_PLAYER_COUNT];
+static EWRAM_DATA bool8 sNetplayTrainerTrackingInitialized;
 
 EWRAM_DATA bool8 gDisableMapMusicChangeOnMapLoad = MUSIC_DISABLE_OFF;
 static EWRAM_DATA u16 sAmbientCrySpecies = SPECIES_NONE;
@@ -3500,7 +3499,7 @@ void Overworld_RemoveNetplayTrainer(u8 remotePlayerId)
     struct ObjectEvent *objEvent;
     struct LinkPlayerObjectEvent *linkPlayerObjEvent;
 
-    if (remotePlayerId >= NETPLAY_REMOTE_PLAYER_COUNT)
+    if (remotePlayerId >= NETPLAY_REMOTE_PLAYER_COUNT || !sNetplayTrainerTrackingInitialized)
         return;
 
     linkPlayerObjEvent = &gLinkPlayerObjectEvents[remotePlayerId];
@@ -3533,19 +3532,27 @@ void Overworld_ResetNetplayTrainerTracking(void)
 {
     u8 i;
 
-    /* Remove any previously tracked remote avatars, then initialise every
-     * EWRAM-backed slot explicitly. EWRAM is NOLOAD so the initializer above
-     * the array declaration is not copied into RAM by the game startup code. */
-    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+    /* Only remove prior remote objects after this tracking table has itself
+     * been initialised. On a cold boot the EWRAM slots are all zero, and
+     * native link cleanup may run before the first Netplay_Init call. */
+    if (sNetplayTrainerTrackingInitialized)
     {
-        Overworld_RemoveNetplayTrainer(i);
-        sNetplayTrainerObjectEventIds[i] = OBJECT_EVENTS_COUNT;
+        for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+            Overworld_RemoveNetplayTrainer(i);
     }
+
+    /* EWRAM is NOLOAD, so explicitly initialise every tracking slot. */
+    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+        sNetplayTrainerObjectEventIds[i] = OBJECT_EVENTS_COUNT;
+    sNetplayTrainerTrackingInitialized = TRUE;
 }
 
 bool8 Overworld_IsNetplayTrainerObjectEvent(u8 objectEventId)
 {
     u8 i;
+
+    if (!sNetplayTrainerTrackingInitialized)
+        return FALSE;
 
     for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
     {
