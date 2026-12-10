@@ -68,6 +68,10 @@ class WorldServer:
         self.db.execute("UPDATE players SET online = 0")
         self.db.commit()
         self.sessions: dict[str, ClientSession] = {}
+        # Negotiated battle invitations only. The ROM link-battle transport is
+        # a separate integration step; this broker never starts a battle by
+        # itself or changes either player's save.
+        self.battle_sessions: dict[str, dict[str, Any]] = {}
         self.listener: asyncio.AbstractServer | None = None
 
     def _create_schema(self) -> None:
@@ -306,8 +310,93 @@ class WorldServer:
             return True
         if message_type == "leave":
             return False
+        if message_type == "battle_challenge":
+            target_id = message.get("targetPlayerId")
+            if not isinstance(target_id, str) or target_id == session.player_id:
+                raise ProtocolError("invalid_target", "battle challenge needs another player's ID")
+            target = self.sessions.get(target_id)
+            if target is None or target.world_id != session.world_id:
+                raise ProtocolError("player_unavailable", "that trainer is not online in this world")
+            if any(
+                battle["status"] == "pending"
+                and session.player_id in (battle["challenger"], battle["target"])
+                for battle in self.battle_sessions.values()
+            ) or any(
+                battle["status"] == "pending"
+                and target_id in (battle["challenger"], battle["target"])
+                for battle in self.battle_sessions.values()
+            ):
+                raise ProtocolError("battle_pending", "one of these trainers already has a pending challenge")
+            battle_id = str(uuid.uuid4())
+            expires_at = int(time.time()) + 30
+            self.battle_sessions[battle_id] = {
+                "challenger": session.player_id,
+                "target": target_id,
+                "status": "pending",
+                "expiresAt": expires_at,
+            }
+            await self._send(session.writer, {
+                "type": "battle_challenge_sent",
+                "battleId": battle_id,
+                "targetPlayerId": target_id,
+                "expiresAt": expires_at,
+            })
+            await self._send(target.writer, {
+                "type": "battle_invite",
+                "battleId": battle_id,
+                "challenger": self._player_by_id(session.player_id),
+                "expiresAt": expires_at,
+            })
+            return True
+        if message_type == "battle_response":
+            battle_id = message.get("battleId")
+            accepted = message.get("accept")
+            if not isinstance(battle_id, str) or not isinstance(accepted, bool):
+                raise ProtocolError("invalid_battle_response", "battleId and boolean accept are required")
+            battle = self.battle_sessions.get(battle_id)
+            if battle is None or battle["status"] != "pending":
+                raise ProtocolError("battle_unavailable", "that battle invitation is no longer pending")
+            if battle["target"] != session.player_id:
+                raise ProtocolError("not_battle_target", "only the invited trainer can respond")
+            if int(time.time()) > battle["expiresAt"]:
+                battle["status"] = "expired"
+                challenger = self.sessions.get(battle["challenger"])
+                if challenger is not None:
+                    await self._send(challenger.writer, {"type": "battle_expired", "battleId": battle_id})
+                raise ProtocolError("battle_expired", "that battle invitation has expired")
+            challenger = self.sessions.get(battle["challenger"])
+            if challenger is None:
+                battle["status"] = "cancelled"
+                raise ProtocolError("player_unavailable", "the challenging trainer disconnected")
+            if accepted:
+                battle["status"] = "accepted"
+                event = {
+                    "type": "battle_negotiated",
+                    "battleId": battle_id,
+                    "challenger": battle["challenger"],
+                    "target": battle["target"],
+                    "transport": "not_yet_attached",
+                }
+                await self._send(challenger.writer, event)
+                await self._send(session.writer, event)
+            else:
+                battle["status"] = "declined"
+                await self._send(challenger.writer, {"type": "battle_declined", "battleId": battle_id})
+                await self._send(session.writer, {"type": "battle_response_ack", "battleId": battle_id, "accepted": False})
+            return True
+        if message_type == "battle_cancel":
+            battle_id = message.get("battleId")
+            battle = self.battle_sessions.get(battle_id) if isinstance(battle_id, str) else None
+            if battle is None or battle["status"] != "pending" or battle["challenger"] != session.player_id:
+                raise ProtocolError("battle_unavailable", "only the challenger can cancel a pending invitation")
+            battle["status"] = "cancelled"
+            target = self.sessions.get(battle["target"])
+            if target is not None:
+                await self._send(target.writer, {"type": "battle_cancelled", "battleId": battle_id})
+            await self._send(session.writer, {"type": "battle_cancel_ack", "battleId": battle_id})
+            return True
         if message_type != "move":
-            raise ProtocolError("unknown_message", "supported messages are heartbeat, snapshot, move and leave")
+            raise ProtocolError("unknown_message", "supported messages are heartbeat, snapshot, move, battle_challenge, battle_response, battle_cancel and leave")
 
         sequence = self._integer(message.get("seq"), 1, 2**31 - 1, "seq")
         if sequence <= session.last_seq:
@@ -346,6 +435,15 @@ class WorldServer:
             (int(time.time()), session.player_id),
         )
         self.db.commit()
+        # Cancel pending invitations involving a player who left.
+        for battle_id, battle in list(self.battle_sessions.items()):
+            if battle["status"] != "pending" or session.player_id not in (battle["challenger"], battle["target"]):
+                continue
+            battle["status"] = "cancelled"
+            other_id = battle["target"] if battle["challenger"] == session.player_id else battle["challenger"]
+            other = self.sessions.get(other_id)
+            if other is not None:
+                await self._send(other.writer, {"type": "battle_cancelled", "battleId": battle_id})
         await self._broadcast(
             session.world_id,
             {"type": "player_left", "playerId": session.player_id},
