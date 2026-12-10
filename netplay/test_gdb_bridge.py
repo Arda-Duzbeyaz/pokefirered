@@ -296,6 +296,7 @@ class GDBBridgeTests(unittest.TestCase):
                 self.link_player_count = 0
                 self.link_frames = []
                 self.link_failed = False
+                self.link_generation = None
                 self.requested = []
 
             def request_link(self, link_type):
@@ -349,6 +350,7 @@ class GDBBridgeTests(unittest.TestCase):
                 self.link_player_count = 0
                 self.link_frames = []
                 self.link_failed = True
+                self.link_generation = None
 
         base = 0x02020000
         gdb = FakeGDB(base)
@@ -400,6 +402,7 @@ class GDBBridgeTests(unittest.TestCase):
                     ],
                 }]
                 self.link_failed = False
+                self.link_generation = None
                 self.sent = []
 
             def send_link_frame(self, session_id, sequence, words):
