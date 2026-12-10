@@ -341,6 +341,10 @@ class WorldConnection:
             self.link_player_count = int(message["playerCount"])
             self.link_frames.clear()
             self.link_failed = False
+            print(
+                f"Cable Club session ready: slot {self.link_slot + 1}/"
+                f"{self.link_player_count}, link type 0x{self.link_type:04X}."
+            )
         elif kind == "link_frame":
             if message.get("sessionId") == self.link_session_id:
                 if len(self.link_frames) >= MAX_PENDING_LINK_FRAMES:
@@ -355,6 +359,7 @@ class WorldConnection:
                 self.link_player_count = 0
                 self.link_frames.clear()
                 self.link_failed = True
+                print(f"Cable Club session ended: {message.get('reason', 'link closed')}.")
         elif kind in ("link_left", "link_frame_ack"):
             pass
         elif kind == "error":
@@ -590,10 +595,10 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
                 if not isinstance(word, int) or not 0 <= word <= 0xFFFF:
                     raise BridgeError("world server sent a command word outside the GBA range")
                 flattened.append(word)
-        world.link_frames.pop(0)
         # FireRed's physical cable receiver only queues a completed transfer
         # when at least one player sent a non-zero command word.
         if not any(flattened):
+            world.link_frames.pop(0)
             continue
         packet = LINK_RX_PACKET.pack(*flattened)
         packet_address = (
@@ -604,6 +609,8 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
         gdb.write_memory(packet_address, packet)
         rx_write += 1
         gdb.write_memory(mailbox_address + 28, struct.pack("<I", rx_write))
+        # Only dequeue the network frame after the EWRAM ring accepted it.
+        world.link_frames.pop(0)
 
 
 def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[int, ...]]:
