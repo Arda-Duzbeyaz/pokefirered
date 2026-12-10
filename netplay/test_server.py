@@ -221,7 +221,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
             "sessionId": session_id,
             "seq": 1,
             "words": first_words,
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await first[1].drain()
         first_ack = await read_message(first[0])
         self.assertEqual(first_ack["type"], "link_frame_ack")
@@ -237,7 +237,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
             "sessionId": session_id,
             "seq": 1,
             "words": second_words,
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await second[1].drain()
 
         second_ack = await read_message(second[0])
