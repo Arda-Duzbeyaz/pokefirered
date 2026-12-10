@@ -28,12 +28,17 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   single battle through a certificate-verified TLS server. The games
   recorded complementary win and loss outcomes, saved and returned to the
   Colosseum.
+- A native two-player Double Battle produced the same paired win and loss
+  outcomes and return to the Colosseum over verified TLS with 80 ms of
+  added round-trip delay.
 - The native Trade Center showed both rosters, accepted both players'
   choices and reconnected the same pair for the trade animation. Both games
   saved and returned to the trade menu. Fresh mGBA processes loaded both
   in-game saves and each retained its received Pokémon.
 - Both games entered the Trade Center through the actual Direct Corner
-  attendant, activity menu, save prompt and leader confirmation.
+  attendant, activity menu, save prompt and leader confirmation. After the
+  exchange both players selected Cancel and returned to the overworld.
+  Both save files retained two complete, checksum-valid slots.
 - Cable Club releases and reopens the cable at several points. The server
   now preserves the previous participants and slots for the next battle or
   trade phase. The ROM recognises the post-confirmation trade link type
@@ -146,7 +151,7 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 
 - The emulator fixtures use game scripts to select in-room battle and trade
   spots. Manual navigation through both rooms remains to be exercised.
-- Verify double and four-player Multi Battles with independent mGBA instances.
+- Verify a four-player Multi Battle with independent mGBA instances.
 - Exercise the Windows launchers and two physically separate networks.
   TLS, certificate verification and join codes have passed local tests.
 - Two players can both enter an empty tile on the same step with 80 ms of
