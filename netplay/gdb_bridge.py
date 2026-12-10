@@ -644,14 +644,11 @@ def run(args: argparse.Namespace) -> None:
         print(f"Connected to world as {args.trainer_name!r}; identity saved locally.")
         return connection
 
-    while True:
-        try:
-            world = make_world()
-            break
-        except OSError as error:
-            print(f"World server is not reachable yet: {error}; retrying in 2 seconds.", file=sys.stderr)
-            time.sleep(2.0)
-
+    # A bridge is not itself a player. Only advertise a player while the
+    # corresponding emulator is connected and its FireRed overworld mailbox
+    # reports an active local trainer. This prevents an orphaned bridge from
+    # keeping an old trainer visible after its emulator/GDB connection drops.
+    world: WorldConnection | None = None
     gdb: GDBRemote | None = None
     last_local_sequence = -1
     last_local_state: tuple[int, ...] | None = None
@@ -660,38 +657,27 @@ def run(args: argparse.Namespace) -> None:
     last_remote_publish = 0.0
     last_snapshot = 0.0
     last_mailbox_wait_notice = 0.0
+    pending_link_failure = False
+
+    def release_world_presence() -> None:
+        nonlocal world, pending_link_failure, slot_map, last_remote_signature, last_snapshot
+        if world is None:
+            return
+        pending_link_failure = pending_link_failure or (
+            world.link_join_requested
+            or world.link_session_id is not None
+            or world.link_failed
+        )
+        world.close()
+        world = None
+        slot_map = {}
+        last_remote_signature = None
+        last_snapshot = 0.0
 
     try:
         while True:
-            # Keep the persistent world connection independent of the local
-            # emulator connection. If either side drops, reconnect only that side.
-            try:
-                world.poll()
-                world.heartbeat_if_due()
-                now = time.monotonic()
-                if now - last_snapshot > 10.0:
-                    world._send({"type": "snapshot"})
-                    last_snapshot = now
-            except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
-                print(f"World connection issue: {error}", file=sys.stderr)
-                link_session_lost = (
-                    world.link_join_requested
-                    or world.link_session_id is not None
-                    or world.link_failed
-                )
-                world.close()
-                while True:
-                    try:
-                        world = make_world(link_failed=link_session_lost)
-                        break
-                    except OSError as reconnect_error:
-                        print(f"World reconnect failed: {reconnect_error}; retrying in 2 seconds.", file=sys.stderr)
-                        time.sleep(2.0)
-                slot_map = {}
-                last_remote_signature = None
-                last_snapshot = 0.0
-                continue
-
+            # Connect to the emulator first. A bridge with no live GDB session
+            # must not keep a stale server-side player presence alive.
             if gdb is None:
                 try:
                     gdb = GDBRemote(args.gdb_host, args.gdb_port)
@@ -701,6 +687,7 @@ def run(args: argparse.Namespace) -> None:
                     last_local_state = None
                     last_remote_publish = 0.0
                 except OSError:
+                    release_world_presence()
                     time.sleep(1.0)
                     continue
 
@@ -708,40 +695,61 @@ def run(args: argparse.Namespace) -> None:
                 try:
                     local_sequence, local_state = read_local_state(gdb, mailbox_address)
                 except MailboxNotReady as error:
-                    # The ROM can be connected before the overworld callback has
-                    # initialized EWRAM. This is a normal startup condition, not a
-                    # broken GDB session: keep this TCP connection and retry.
+                    release_world_presence()
+                    last_local_sequence = -1
+                    last_local_state = None
+                    now = time.monotonic()
                     if now - last_mailbox_wait_notice >= 5.0:
                         print(f"Waiting for FireRed mailbox: {error}", file=sys.stderr)
                         last_mailbox_wait_notice = now
                     time.sleep(max(0.1, args.poll_interval))
                     continue
 
+                # A valid mailbox with no active trainer (title screen, loading,
+                # or a reset) is not an online overworld player either.
+                if not local_state[0]:
+                    release_world_presence()
+                    last_local_sequence = -1
+                    last_local_state = None
+                    time.sleep(max(0.1, args.poll_interval))
+                    continue
+            except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
+                print(f"mGBA bridge issue: {error}", file=sys.stderr)
+                release_world_presence()
+                if gdb is not None:
+                    gdb.close()
+                    gdb = None
+                last_local_sequence = -1
+                last_local_state = None
+                time.sleep(1.0)
+                continue
+
+            # Only now, with a live emulator and an active trainer, join the
+            # world and make this player visible to other clients.
+            if world is None:
+                while True:
+                    try:
+                        world = make_world(link_failed=pending_link_failure)
+                        pending_link_failure = False
+                        break
+                    except OSError as error:
+                        print(f"World server is not reachable yet: {error}; retrying in 2 seconds.", file=sys.stderr)
+                        time.sleep(2.0)
+
+            now = time.monotonic()
+            try:
+                world.poll()
+                world.heartbeat_if_due()
+                if now - last_snapshot > 10.0:
+                    world._send({"type": "snapshot"})
+                    last_snapshot = now
+
                 if local_snapshot_changed(local_sequence, last_local_sequence,
                                           local_state, last_local_state):
                     last_local_sequence = local_sequence
-                    if local_state[0] and local_state != last_local_state:
-                        try:
-                            world.send_move(local_state)
-                            last_local_state = local_state
-                        except (OSError, BridgeError) as error:
-                            print(f"World send failed: {error}", file=sys.stderr)
-                            link_session_lost = (
-                                world.link_join_requested
-                                or world.link_session_id is not None
-                                or world.link_failed
-                            )
-                            world.close()
-                            while True:
-                                try:
-                                    world = make_world(link_failed=link_session_lost)
-                                    break
-                                except OSError as reconnect_error:
-                                    print(f"World reconnect failed: {reconnect_error}; retrying in 2 seconds.", file=sys.stderr)
-                                    time.sleep(2.0)
-                            slot_map = {}
-                            last_remote_signature = None
-                            continue
+                    if local_state != last_local_state:
+                        world.send_move(local_state)
+                        last_local_state = local_state
 
                 signature = tuple(sorted(
                     (pid, p.get("mapGroup"), p.get("mapNum"), p.get("x"), p.get("y"), p.get("facing"), p.get("gender"))
@@ -756,17 +764,16 @@ def run(args: argparse.Namespace) -> None:
                 process_link_mailbox(gdb, link_mailbox_address, world)
                 time.sleep(max(0.01, args.poll_interval))
             except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
-                print(f"mGBA bridge issue: {error}", file=sys.stderr)
-                if gdb is not None:
-                    gdb.close()
-                    gdb = None
-                time.sleep(1.0)
+                print(f"World/GDB bridge issue: {error}", file=sys.stderr)
+                release_world_presence()
+                time.sleep(0.5)
     except KeyboardInterrupt:
         print("Stopping bridge.")
     finally:
         if gdb is not None:
             gdb.close()
-        world.close()
+        if world is not None:
+            world.close()
 
 
 def main() -> None:
