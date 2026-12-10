@@ -175,6 +175,128 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         saved = next(player for player in resumed[2]["players"] if player["playerId"] == player_id)
         self.assertEqual((saved["mapNum"], saved["x"], saved["y"]), (3, 21, 5))
 
+    async def _join_link_session(self, first, second, link_type=0x2233):
+        first[1].write(json.dumps({
+            "type": "link_join", "linkType": link_type,
+        }).encode("utf-8") + b"\\n")
+        await first[1].drain()
+        waiting = await read_message(first[0])
+        self.assertEqual(waiting["type"], "link_waiting")
+
+        second[1].write(json.dumps({
+            "type": "link_join", "linkType": link_type,
+        }).encode("utf-8") + b"\\n")
+        await second[1].drain()
+        first_ready = await read_message(first[0])
+        second_ready = await read_message(second[0])
+        self.assertEqual(first_ready["type"], "link_ready")
+        self.assertEqual(second_ready["type"], "link_ready")
+        return first_ready, second_ready
+
+    async def test_link_session_waits_for_matching_partner_and_assigns_slots(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])  # player_joined for MISTY
+
+        first_ready, second_ready = await self._join_link_session(first, second, 0x2233)
+        self.assertEqual(first_ready["sessionId"], second_ready["sessionId"])
+        self.assertEqual(first_ready["linkType"], 0x2233)
+        self.assertEqual(second_ready["playerCount"], 2)
+        self.assertEqual(
+            {first_ready["playerSlot"], second_ready["playerSlot"]},
+            {0, 1},
+        )
+        self.assertEqual(len(first_ready["players"]), 2)
+
+    async def test_link_packet_is_relayed_to_partner_and_acked_to_sender(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+        first_ready, _ = await self._join_link_session(first, second)
+        session_id = first_ready["sessionId"]
+
+        words = [0x2222, 0x1133, 1, 2, 3, 4, 5, 6]
+        first[1].write(json.dumps({
+            "type": "link_packet",
+            "sessionId": session_id,
+            "seq": 1,
+            "words": words,
+        }).encode("utf-8") + b"\\n")
+        await first[1].drain()
+
+        relayed = await read_message(second[0])
+        ack = await read_message(first[0])
+        self.assertEqual(relayed, {
+            "type": "link_packet",
+            "sessionId": session_id,
+            "seq": 1,
+            "senderSlot": first_ready["playerSlot"],
+            "words": words,
+        })
+        self.assertEqual(ack, {
+            "type": "link_ack",
+            "sessionId": session_id,
+            "seq": 1,
+        })
+
+    async def test_mismatched_link_types_do_not_pair_players(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+
+        first[1].write(b'{"type":"link_join","linkType":8755}\\n')
+        await first[1].drain()
+        first_waiting = await read_message(first[0])
+
+        second[1].write(b'{"type":"link_join","linkType":8772}\\n')
+        await second[1].drain()
+        second_waiting = await read_message(second[0])
+
+        self.assertEqual(first_waiting["type"], "link_waiting")
+        self.assertEqual(second_waiting["type"], "link_waiting")
+        self.assertEqual(len(self.server.link_sessions), 0)
+        self.assertEqual(sum(map(len, self.server.link_waiting.values())), 2)
+
+    async def test_four_player_multi_battle_waits_for_all_four_players(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+        third = await self.connect("BROCK")
+        await read_message(first[0])
+        await read_message(second[0])
+        fourth = await self.connect("TRACE")
+        await read_message(first[0])
+        await read_message(second[0])
+        await read_message(third[0])
+
+        clients = [first, second, third, fourth]
+        for client in clients[:3]:
+            client[1].write(b'{"type":"link_join","linkType":8789}\\n')
+            await client[1].drain()
+            waiting = await read_message(client[0])
+            self.assertEqual(waiting["type"], "link_waiting")
+            self.assertEqual(waiting["requiredPlayers"], 4)
+
+        fourth[1].write(b'{"type":"link_join","linkType":8789}\\n')
+        await fourth[1].drain()
+        ready = [await read_message(client[0]) for client in clients]
+        self.assertTrue(all(message["type"] == "link_ready" for message in ready))
+        self.assertEqual({message["playerSlot"] for message in ready}, {0, 1, 2, 3})
+        self.assertEqual({message["sessionId"] for message in ready}, {ready[0]["sessionId"]})
+
+    async def test_disconnect_ends_active_link_session_for_remaining_partner(self):
+        first = await self.connect("ASH")
+        second = await self.connect("MISTY")
+        await read_message(first[0])
+        await self._join_link_session(first, second)
+
+        second[1].close()
+        await second[1].wait_closed()
+        ended = await read_message(first[0])
+        self.assertEqual(ended["type"], "link_end")
+        self.assertEqual(ended["reason"], "player_disconnected")
+        self.assertEqual(len(self.server.link_sessions), 0)
+
     async def test_invalid_coordinates_are_rejected(self):
         first = await self.connect("ASH")
         first[1].write(json.dumps({
