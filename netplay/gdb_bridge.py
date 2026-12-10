@@ -76,6 +76,27 @@ class GDBRemote:
         except OSError:
             pass
 
+    def resume(self) -> None:
+        """Resume emulation after mGBA attaches its GDB debugger.
+
+        mGBA pauses the core when a GDB client connects. The remote protocol's
+        continue command has an ACK but no response packet, so consume only the
+        ACK here. Subsequent memory commands are serviced while the game runs.
+        """
+        packet = encode_packet(b"c")
+        try:
+            self.sock.sendall(packet)
+            acknowledgement = self._recv_exact(1)
+            if acknowledgement == b"-":
+                self.sock.sendall(packet)
+                acknowledgement = self._recv_exact(1)
+            if acknowledgement != b"+":
+                raise BridgeError(
+                    f"unexpected acknowledgement to GDB continue command: {acknowledgement!r}"
+                )
+        except socket.timeout as error:
+            raise BridgeError("mGBA did not acknowledge the GDB continue command") from error
+
     def _recv_exact(self, count: int) -> bytes:
         chunks = bytearray()
         while len(chunks) < count:
@@ -450,7 +471,8 @@ def run(args: argparse.Namespace) -> None:
             if gdb is None:
                 try:
                     gdb = GDBRemote(args.gdb_host, args.gdb_port)
-                    print("Connected to mGBA GDB server.")
+                    gdb.resume()
+                    print("Connected to mGBA GDB server; game execution resumed.")
                     last_local_sequence = -1
                     last_local_state = None
                     last_remote_publish = 0.0
