@@ -1475,6 +1475,8 @@ void CB1_Overworld(void)
         {
             DoCB1_Overworld(gMain.newKeys, gMain.heldKeys);
             Netplay_Update();
+            if (gMain.callback2 == CB2_Overworld)
+                Netplay_PollDirect();
         }
     }
 }
@@ -1660,6 +1662,18 @@ static void CB2_ReturnToFieldLink(void)
 
 void CB2_ReturnToFieldFromMultiplayer(void)
 {
+    if (Netplay_IsDirectActivity())
+    {
+        Netplay_ClearDirectActivity();
+        StopMapMusic();
+        ScriptContext_Init();
+        UnlockPlayerFieldControls();
+        SetMainCallback1(CB1_Overworld);
+        gFieldCallback2 = NULL;
+        gFieldCallback = FieldCB_WarpExitFadeFromBlack;
+        CB2_ReturnToField();
+        return;
+    }
     FieldClearVBlankHBlankCallbacks();
     StopMapMusic();
     SetMainCallback1(CB1_UpdateLinkState);
@@ -3513,6 +3527,24 @@ bool8 Overworld_NetplayTrainerBlocks(s16 x, s16 y, u8 elevation)
         }
     }
     return FALSE;
+}
+
+u32 Overworld_GetNetplayTrainerAt(s16 x, s16 y, u8 elevation)
+{
+    u8 i;
+    u8 remoteElevation = MapGridGetElevationAt(x, y);
+
+    if (elevation && remoteElevation && elevation != remoteElevation)
+        return 0;
+    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+    {
+        const struct NetplayTrainer *trainer = &sNetplayTrainers[i];
+        if (trainer->active && !(trainer->flags & NETPLAY_PLAYER_STATE_LINK)
+         && trainer->position.x == x && trainer->position.y == y
+         && NetplayTrainerHasSprite(trainer, i))
+            return trainer->playerIdHash;
+    }
+    return 0;
 }
 
 // Returns the spriteId corresponding to this player.

@@ -694,6 +694,26 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertTrue(struct.unpack_from("<I", memory, 12)[0] & LINK_BRIDGE_SESSION_FAILED)
         world.sock.sendall.assert_called_once_with(b'{"type":"link_leave"}\n')
 
+    def test_direct_link_reads_the_token_after_observing_the_new_link_request(self):
+        base = 0x02010000
+        direct = base + LINK_MAILBOX_SIZE
+        header = LINK_MAILBOX_HEADER.pack(
+            LINK_MAILBOX_MAGIC, LINK_MAILBOX_VERSION, LINK_MAILBOX_SIZE,
+            LINK_GAME_JOIN_REQUESTED, LINK_BRIDGE_CONNECTED, 0x2233,
+            0xFF, 0, 0, 0, 0, 0, 1,
+        )
+        gdb = Mock()
+        gdb.read_memory.side_effect = [header, struct.pack("<I", 1234)]
+        world = WorldConnection("localhost", 8765, "kanto", "ASH", 0, Path("identity.json"))
+        world.sock = Mock()
+
+        process_link_mailbox(gdb, base, world, direct)
+
+        self.assertEqual([call.args for call in gdb.read_memory.call_args_list],
+                         [(base, LINK_MAILBOX_HEADER.size), (direct + 16, 4)])
+        sent = json.loads(world.sock.sendall.call_args.args[0])
+        self.assertEqual(sent["directToken"], 1234)
+
     def test_gdb_remote_memory_write_round_trip(self):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))

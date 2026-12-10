@@ -153,6 +153,8 @@ jobs:
               "gNetplayMailbox": 64,
               "gNetplayLinkMailbox": 1320,
           }
+          if "gNetplayDirectMailbox" in text:
+              symbols["gNetplayDirectMailbox"] = 40
           addresses = {}
           for symbol, size in symbols.items():
               match = re.search(
@@ -167,9 +169,9 @@ jobs:
                   raise SystemExit(f"{symbol} is outside EWRAM: 0x{address:08X}")
               addresses[symbol] = (address, address + size)
               print(f"{symbol} located in EWRAM at 0x{address:08X} ({size} bytes)")
-          first, second = addresses.values()
-          if first[0] < second[1] and second[0] < first[1]:
-              raise SystemExit("The presence and link mailboxes overlap in EWRAM")
+          ordered = sorted(addresses.values())
+          if any(first[1] > second[0] for first, second in zip(ordered, ordered[1:])):
+              raise SystemExit("Multiplayer mailboxes overlap in EWRAM")
           PY
           else
             echo "No multiplayer mailbox in this baseline ROM."

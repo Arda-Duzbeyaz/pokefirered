@@ -2609,7 +2609,8 @@ static void CB2_SaveAndEndTrade(void)
         if (gWirelessCommType)
             MysteryGift_TryIncrementStat(CARD_STAT_NUM_TRADES, gLinkPlayers[GetMultiplayerId() ^ 1].trainerId);
         Netplay_LinkSetSaving(TRUE);
-        SetContinueGameWarpStatusToDynamicWarp();
+        if (!Netplay_IsDirectActivity())
+            SetContinueGameWarpStatusToDynamicWarp();
         LinkFullSave_Init();
 #if REVISION >= 0xA
         // No need to wait for a save when the emulator does it fast and synchronously

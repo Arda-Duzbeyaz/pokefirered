@@ -91,6 +91,30 @@ struct NetplayLinkMailbox
 extern volatile struct NetplayMailbox gNetplayMailbox;
 extern volatile struct NetplayLinkMailbox gNetplayLinkMailbox;
 
+#define NETPLAY_DIRECT_MAILBOX_MAGIC 0x444C4E54
+
+struct NetplayDirectMailbox
+{
+    u32 magic;
+    u32 commandSequence;
+    u32 command;
+    u32 argument;
+    u32 linkToken;
+    u32 eventSequence;
+    u32 event;
+    u32 eventToken;
+    u32 activity;
+    u32 peer;
+};
+
+enum { NETPLAY_DIRECT_BATTLE = 1, NETPLAY_DIRECT_TRADE };
+
+extern volatile struct NetplayDirectMailbox gNetplayDirectMailbox;
+bool8 Netplay_TryInteract(s16 x, s16 y, u8 elevation);
+void Netplay_PollDirect(void);
+bool8 Netplay_IsDirectActivity(void);
+void Netplay_ClearDirectActivity(void);
+
 void Netplay_Init(void);
 void Netplay_Update(void);
 bool8 Netplay_LinkCanStart(void);

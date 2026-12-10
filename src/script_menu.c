@@ -502,7 +502,27 @@ static const struct MenuAction sMultichoiceList_Exit[] = {
     { gOtherText_Exit }
 };
 
+static const u8 sText_NetplayBattle[] = _("Battle");
+static const u8 sText_NetplayTrade[] = _("Trade");
+static const u8 sText_NetplayCancel[] = _("Cancel");
+static const u8 sText_AcceptBattle[] = _("Accept battle");
+static const u8 sText_AcceptTrade[] = _("Accept trade");
+static const u8 sText_DeclineInvitation[] = _("Decline");
+
+static const struct MenuAction sNetplayActivities[] = {
+    {sText_NetplayBattle}, {sText_NetplayTrade}, {sText_NetplayCancel},
+};
+static const struct MenuAction sNetplayBattleOffer[] = {
+    {sText_AcceptBattle}, {sText_DeclineInvitation},
+};
+static const struct MenuAction sNetplayTradeOffer[] = {
+    {sText_AcceptTrade}, {sText_DeclineInvitation},
+};
+
 static const struct MultichoiceListStruct sMultichoiceLists[] = {
+    [MULTICHOICE_NETPLAY_ACTIVITIES] = MULTICHOICE(sNetplayActivities),
+    [MULTICHOICE_NETPLAY_BATTLE_OFFER] = MULTICHOICE(sNetplayBattleOffer),
+    [MULTICHOICE_NETPLAY_TRADE_OFFER] = MULTICHOICE(sNetplayTradeOffer),
     [MULTICHOICE_YES_NO]                                     = MULTICHOICE(sMultichoiceList_YesNo),
     [MULTICHOICE_EEVEELUTIONS]                               = MULTICHOICE(sMultichoiceList_Eeveelutions),
     [MULTICHOICE_TRAINER_CARD_ICON_TINT]                     = MULTICHOICE(sMultichoiceList_TrainerCardIconTint),
@@ -789,7 +809,8 @@ static void CreateMCMenuInputHandlerTask(u8 ignoreBpress, u8 count, u8 windowId,
     u8 taskId;
     if (mcId == MULTICHOICE_TRADE_CENTER_COLOSSEUM
      || mcId == MULTICHOICE_TRADE_COLOSSEUM_CRUSH
-     || mcId == MULTICHOICE_TRADE_COLOSSEUM_2)
+     || mcId == MULTICHOICE_TRADE_COLOSSEUM_2
+     || (mcId >= MULTICHOICE_NETPLAY_ACTIVITIES && mcId <= MULTICHOICE_NETPLAY_TRADE_OFFER))
         sDelay = 12;
     else
         sDelay = 0;
@@ -836,9 +857,25 @@ static void Task_MultichoiceMenu_HandleInput(u8 taskId)
                 break;
             }
             DestroyScriptMenuWindow(tWindowId);
+            input = tMultichoiceId;
             DestroyTask(taskId);
-            ScriptContext_Enable();
+            if (input < MULTICHOICE_NETPLAY_ACTIVITIES || input > MULTICHOICE_NETPLAY_TRADE_OFFER)
+                ScriptContext_Enable();
         }
+    }
+}
+
+void ScriptMenu_CloseNetplayChoice(void)
+{
+    u8 taskId = FindTaskIdByFunc(Task_MultichoiceMenu_HandleInput);
+
+    if (taskId != TASK_NONE
+     && gTasks[taskId].tMultichoiceId >= MULTICHOICE_NETPLAY_ACTIVITIES
+     && gTasks[taskId].tMultichoiceId <= MULTICHOICE_NETPLAY_TRADE_OFFER)
+    {
+        DestroyScriptMenuWindow(gTasks[taskId].tWindowId);
+        DestroyTask(taskId);
+        gSpecialVar_Result = SCR_MENU_CANCEL;
     }
 }
 

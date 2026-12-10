@@ -9,6 +9,16 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 
 ## Current branch milestones
 
+- Face an adjacent online trainer and press A to offer a Single Battle or
+  trade. The invited trainer can accept or decline. The server reserves
+  the consenting pair before their first native link opens.
+- In Diglett's Cave, two mGBA processes completed a Single Battle and a
+  trade and returned to their exact starting tiles. Restarting the games
+  reloaded both received Pokémon. Declining an invitation left both games
+  in the cave without opening a native link.
+- Direct battles exchange Trainer Cards before entering the battle. The
+  initial direct path skipped this exchange, which caused a reboot when the
+  game tried to write the battle record from an empty card.
 - `0afef590` separated overworld trainer sprites from native link-player
   slots and fixed the Cable Club command queue. In a two-core comparison,
   the baseline showed a send queue overflow during player-data exchange.
@@ -56,8 +66,9 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   recovered their overworld presence after aborting that cable session.
 - The cross-compiled ROM contains presence mailbox v4 and cable mailbox v6.
   The mailboxes remain 64 bytes at `0x020397E8` and 1320 bytes at
-  `0x02039828` respectively. The host suite covers 51 scenarios, including
-  frame ordering, stalls, reconnect, save-state cursor rewind and verified TLS.
+  `0x02039828` respectively. The 40-byte direct invitation mailbox starts at
+  `0x02039D50`. The host suite covers 55 scenarios, including isolated invitation
+  pairing, frame ordering, reconnect, save-state cursor rewind and verified TLS.
 - Test kits include an xdelta patch and SHA-256 hashes for the exact
   baseline and generated ROM.
 
@@ -158,5 +169,3 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
   added round-trip delay. Collision currently uses peer positions already
   received by each game. Overlapping simultaneous steps are a known issue.
 - Stress higher latency and repeat disconnects during battles and trades.
-- The separate invitation broker still records consent only. Cable Club
-  provides the current in-game entry point.

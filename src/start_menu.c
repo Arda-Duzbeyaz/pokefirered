@@ -965,7 +965,8 @@ static void task50_after_link_battle_save(u8 taskId)
         case 7:
             // Use the alternating save slots for online battles. The previous
             // save remains usable if this write is interrupted.
-            SetContinueGameWarpStatusToDynamicWarp();
+            if (!Netplay_IsDirectActivity())
+                SetContinueGameWarpStatusToDynamicWarp();
             TrySavingData(SAVE_NORMAL);
             ClearContinueGameWarpStatus2();
             data[0] = 3;

@@ -9,6 +9,7 @@
 #include "fieldmap.h"
 #include "field_control_avatar.h"
 #include "field_fadetransition.h"
+#include "netplay.h"
 #include "field_player_avatar.h"
 #include "field_poison.h"
 #include "field_specials.h"
@@ -271,6 +272,8 @@ int ProcessPlayerFieldInput(struct FieldInput *input)
         gFieldInputRecord.pressedAButton = TRUE;
         return TRUE;
     }
+    if (input->pressedAButton && Netplay_TryInteract(position.x, position.y, position.elevation))
+        return TRUE;
 
     if (input->heldDirection2 && input->dpadDirection == playerDirection)
     {

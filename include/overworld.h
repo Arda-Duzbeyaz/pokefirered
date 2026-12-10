@@ -91,6 +91,7 @@ bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender,
 void Overworld_RemoveNetplayTrainer(u8 remotePlayerId);
 void Overworld_ResetNetplayTrainerTracking(void);
 bool8 Overworld_NetplayTrainerBlocks(s16 x, s16 y, u8 elevation);
+u32 Overworld_GetNetplayTrainerAt(s16 x, s16 y, u8 elevation);
 const struct MapHeader *const Overworld_GetMapHeaderByGroupAndId(u16, u16);
 void ObjectEventMoveDestCoords(struct ObjectEvent *, u32, s16 *, s16 *);
 void CB2_ReturnToField(void);

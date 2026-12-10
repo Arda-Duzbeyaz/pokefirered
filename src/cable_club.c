@@ -11,6 +11,7 @@
 #include "load_save.h"
 #include "m4a.h"
 #include "mystery_gift.h"
+#include "netplay.h"
 #include "new_menu_helpers.h"
 #include "overworld.h"
 #include "quest_log.h"
@@ -406,17 +407,10 @@ static void Task_LinkupCheckStatusAfterConfirm(u8 taskId)
     }
 }
 
-static void Task_LinkupAwaitTrainerCardData(u8 taskId)
+static void CopyLinkTrainerCards(void)
 {
     u8 i;
     u16 version;
-    u8 * dest;
-
-    if (CheckLinkErrored(taskId) == TRUE)
-        return;
-
-    if (GetBlockReceivedStatus() != GetSavedLinkPlayerCountAsBitFlags())
-        return;
 
     for (i = 0; i < GetLinkPlayerCount(); i++)
     {
@@ -433,6 +427,20 @@ static void Task_LinkupAwaitTrainerCardData(u8 taskId)
             gTrainerCards[i] = *src;
         }
     }
+}
+
+static void Task_LinkupAwaitTrainerCardData(u8 taskId)
+{
+    u8 i;
+    u8 * dest;
+
+    if (CheckLinkErrored(taskId) == TRUE)
+        return;
+
+    if (GetBlockReceivedStatus() != GetSavedLinkPlayerCountAsBitFlags())
+        return;
+
+    CopyLinkTrainerCards();
     SetSuppressLinkErrorMessage(FALSE);
     ResetBlockReceivedFlags();
     HideFieldMessageBox();
@@ -906,6 +914,69 @@ static void Task_StartWiredTrade(u8 taskId)
         }
         break;
     }
+}
+
+static const u8 sText_DirectLinkEnded[] = _("The link ended.");
+
+static void Task_ConnectDirectActivity(u8 taskId)
+{
+    struct Task *task = &gTasks[taskId];
+    bool8 trade = task->data[0];
+    struct TrainerCard card = {0};
+
+    if (Netplay_LinkHasFailed() || !IsLinkOpen() || ++task->data[1] >= 1200 || JOY_NEW(B_BUTTON))
+    {
+        CloseLink();
+        Netplay_ClearDirectActivity();
+        UnlockPlayerFieldControls();
+        ShowFieldAutoScrollMessage(sText_DirectLinkEnded);
+        DestroyTask(taskId);
+        return;
+    }
+    if (!gReceivedRemoteLinkPlayers || !IsLinkPlayerDataExchangeComplete())
+        return;
+
+    if (task->data[2] == 0)
+    {
+        gLocalLinkPlayerId = GetMultiplayerId();
+        SaveLinkPlayers(2);
+        TrainerCard_GenerateCardForLinkPlayer(&card);
+        if (SendBlock(0, &card, sizeof(card)))
+            task->data[2] = 1;
+        return;
+    }
+    if (GetBlockReceivedStatus() != GetSavedLinkPlayerCountAsBitFlags() || !IsLinkTaskFinished())
+        return;
+    CopyLinkTrainerCards();
+    ResetBlockReceivedFlags();
+    SetSuppressLinkErrorMessage(FALSE);
+    gNetplayDirectMailbox.linkToken = 0;
+    task->tState = 0;
+    task->data[1] = 0;
+    if (trade)
+    {
+        task->func = Task_StartWiredTrade;
+    }
+    else
+    {
+        gSpecialVar_0x8004 = USING_SINGLE_BATTLE;
+        SavePlayerParty();
+        LoadPlayerBag();
+        task->func = Task_StartWiredCableClubBattle;
+    }
+}
+
+void CableClub_StartDirectActivity(bool8 trade)
+{
+    u8 taskId;
+
+    QuestLog_CutRecording();
+    gWirelessCommType = 0;
+    gLinkType = trade ? LINKTYPE_TRADE_SETUP : LINKTYPE_SINGLE_BATTLE;
+    OpenLink();
+    SetSuppressLinkErrorMessage(TRUE);
+    taskId = CreateTask(Task_ConnectDirectActivity, 80);
+    gTasks[taskId].data[0] = trade;
 }
 
 static void Task_StartWirelessTrade(u8 taskId)

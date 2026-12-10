@@ -26,6 +26,10 @@ PLAYER_STATE = struct.Struct("<8BI")
 REMOTE_PLAYER_COUNT = 3
 LOCAL_STATE_READY = 1 << 0
 NETPLAY_STATE_FLAGS = (1 << 1) | (1 << 2)
+DIRECT_MAILBOX_MAGIC = 0x444C4E54
+DIRECT_MAILBOX = struct.Struct("<10I")
+DIRECT_EVENTS = {"direct_offer": 1, "direct_ready": 2, "direct_closed": 3, "direct_sent": 4}
+DIRECT_ACTIVITIES = {"battle": 1, "trade": 2}
 MAILBOX_SIZE = MAILBOX_HEADER.size + PLAYER_STATE.size * (1 + REMOTE_PLAYER_COUNT)
 LOCAL_STATE_OFFSET = MAILBOX_HEADER.size
 REMOTE_SEQUENCE_OFFSET = 12
@@ -246,6 +250,8 @@ class WorldConnection:
         self.players: dict[str, dict[str, Any]] = {}
         self.move_sequence = 0
         self.last_heartbeat = 0.0
+        self.direct_command_seq: int | None = None
+        self.direct_event: tuple[int, int, int, int] | None = None
         self.link_join_requested = False
         self.link_request_id = 0
         self.link_waiting = False
@@ -420,6 +426,13 @@ class WorldConnection:
                 p["playerId"]: p for p in message.get("players", [])
                 if p.get("playerId") != self.player_id and p.get("online", True)
             }
+        elif kind in DIRECT_EVENTS:
+            peer = message.get("peer", {}).get("playerId")
+            self.direct_event = (
+                DIRECT_EVENTS[kind], int(message["token"]),
+                DIRECT_ACTIVITIES.get(message.get("activity"), 0),
+                player_hash(peer) if peer else 0,
+            )
         elif kind in ("link_waiting", "link_ready", "link_join_failed") and (
             not self.link_join_requested
             or message.get("requestId") not in (None, self.link_request_id)
@@ -479,11 +492,14 @@ class WorldConnection:
         elif kind == "error":
             raise BridgeError(f"world server error: {message.get('code')} - {message.get('message')}")
 
-    def request_link(self, link_type: int) -> None:
+    def request_link(self, link_type: int, direct_token: int = 0) -> None:
         if self.link_join_requested or self.link_session_id is not None:
             return
         self.link_request_id += 1
-        self._send({"type": "link_join", "linkType": link_type, "requestId": self.link_request_id})
+        message = {"type": "link_join", "linkType": link_type, "requestId": self.link_request_id}
+        if direct_token:
+            message["directToken"] = direct_token
+        self._send(message)
         self.link_join_requested = True
         self.link_waiting = True
         self.link_type = link_type
@@ -612,7 +628,37 @@ def publish_remote_states(gdb: GDBRemote, mailbox_address: int,
     return slots
 
 
-def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConnection) -> None:
+def process_direct_mailbox(gdb: GDBRemote, address: int, world: WorldConnection) -> None:
+    magic, seq, action, arg, _, event_seq, *_ = DIRECT_MAILBOX.unpack(
+        gdb.read_memory(address, DIRECT_MAILBOX.size)
+    )
+    if magic != DIRECT_MAILBOX_MAGIC:
+        world.direct_command_seq = None
+        return
+    previous_seq = world.direct_command_seq
+    world.direct_command_seq = seq
+    if world.direct_event is not None or previous_seq is None:
+        event = world.direct_event or (0, 0, 0, 0)
+        gdb.write_memory(address + 20, struct.pack("<5I", (event_seq + 1) & 0xFFFFFFFF, *event))
+        world.direct_event = None
+    if previous_seq is None or seq <= previous_seq:
+        return
+
+    if action in (1, 2):
+        targets = [id_ for id_ in world.players if player_hash(id_) == arg]
+        if len(targets) == 1:
+            world._send({"type": "direct_invite", "target": targets[0],
+                         "activity": "battle" if action == 1 else "trade"})
+        else:
+            world.direct_event = (3, 0, 0, 0)
+    elif action in (3, 4):
+        world._send({"type": "direct_reply", "token": arg, "accept": action == 3})
+    elif action == 5:
+        world._send({"type": "direct_cancel", "token": arg})
+
+
+def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConnection,
+                         direct_mailbox_address: int | None = None) -> None:
     header = gdb.read_memory(mailbox_address, LINK_MAILBOX_HEADER.size)
     (
         magic, version, size, game_flags, bridge_flags, requested_link_type,
@@ -687,7 +733,15 @@ def process_link_mailbox(gdb: GDBRemote, mailbox_address: int, world: WorldConne
                 | LINK_BRIDGE_SESSION_READY
                 | LINK_BRIDGE_SESSION_FAILED
             )
-            world.request_link(requested_link_type)
+            # The ROM writes the token before publishing the link request.
+            # Read it after the link header so a newly opened direct session
+            # cannot join the ordinary Cable Club queue by mistake.
+            direct_token = (struct.unpack("<I", gdb.read_memory(direct_mailbox_address + 16, 4))[0]
+                            if direct_mailbox_address is not None else 0)
+            if direct_token:
+                world.request_link(requested_link_type, direct_token)
+            else:
+                world.request_link(requested_link_type)
 
         if world.link_session_id is not None and world.link_slot is not None:
             if (player_slot, player_count) != (world.link_slot, world.link_player_count):
@@ -801,6 +855,12 @@ def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[i
 def run(args: argparse.Namespace) -> None:
     mailbox_address = args.mailbox_address or parse_map_symbol(args.map_file)
     link_mailbox_address = args.link_mailbox_address or parse_map_symbol(args.map_file, "gNetplayLinkMailbox")
+    direct_mailbox_address = None
+    if args.map_file:
+        try:
+            direct_mailbox_address = parse_map_symbol(args.map_file, "gNetplayDirectMailbox")
+        except BridgeError:
+            pass  # Older builds expose only the presence and cable mailboxes.
     print(f"FireRed mailbox: 0x{mailbox_address:08X} ({MAILBOX_SIZE} bytes)")
     print(f"FireRed link mailbox: 0x{link_mailbox_address:08X} ({LINK_MAILBOX_SIZE} bytes)")
     print(f"mGBA GDB: {args.gdb_host}:{args.gdb_port}")
@@ -962,7 +1022,9 @@ def run(args: argparse.Namespace) -> None:
                     last_remote_signature = signature
                     last_remote_publish = now
 
-                process_link_mailbox(gdb, link_mailbox_address, world)
+                if direct_mailbox_address is not None:
+                    process_direct_mailbox(gdb, direct_mailbox_address, world)
+                process_link_mailbox(gdb, link_mailbox_address, world, direct_mailbox_address)
                 if world.link_session_id is not None and now - world.link_last_diag >= 2.0:
                     print(
                         "Cable Club traffic: "

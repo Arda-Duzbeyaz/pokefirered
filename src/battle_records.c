@@ -385,10 +385,10 @@ static void AddOpponentLinkBattleRecord(struct LinkBattleRecords * records, cons
     {
         namebuf[0] = EXT_CTRL_CODE_BEGIN;
         namebuf[1] = EXT_CTRL_CODE_JPN;
-        StringCopy(&namebuf[2], name);
+        *StringCopyN(&namebuf[2], name, PLAYER_NAME_LENGTH - 2) = EOS;
     }
     else
-        StringCopy(namebuf, name);
+        *StringCopyN(namebuf, name, PLAYER_NAME_LENGTH) = EOS;
     UpdateLinkBattleGameStats(outcome);
     SortLinkBattleRecords(records);
     i = IndexOfOpponentLinkBattleRecord(records, namebuf, trainerId);

@@ -24,6 +24,14 @@ saved locally by each player's game.
 See [development status](../DEVELOPMENT_STATUS.md) for the scenarios verified
 on the current build.
 
+## Battle or trade from the overworld
+
+Walk up to a trainer, face them and press **A**. Choose **Battle**, **Trade**
+or **Cancel**. The other trainer can accept or decline. Both players must
+be next to each other on the same map. This works in ordinary field maps
+including caves. Direct battles use Single Battle rules. Both players
+return to the same spot on the same map when they leave the activity.
+
 ## Independent play and interiors
 
 Every player keeps their own local save, party, badges, inventory, and story

@@ -44,6 +44,7 @@ LINK_FRAME_WINDOW = 64
 LINK_PROGRESS_TIMEOUT = 8.0
 LINK_CONTINUATION_TIMEOUT = 15.0
 LINK_SAVE_TIMEOUT = 90.0
+DIRECT_LINK_TYPES = {"battle": 0x2233, "trade": 0x1133}
 WRITE_TIMEOUT = 5.0
 WORLD_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
@@ -88,6 +89,20 @@ class LinkSession:
     saving_players: set[str] = field(default_factory=set)
 
 
+@dataclass
+class DirectInvitation:
+    token: int
+    activity: str
+    sender: str
+    target: str
+    deadline: float
+    accepted: bool = False
+
+    @property
+    def players(self) -> tuple[str, str]:
+        return self.sender, self.target
+
+
 class WorldServer:
     """Persistent player records with live, per-world presence."""
 
@@ -119,6 +134,7 @@ class WorldServer:
         # a separate integration step; this broker never starts a battle by
         # itself or changes either player's save.
         self.battle_sessions: dict[str, dict[str, Any]] = {}
+        self.direct_invitations: dict[int, DirectInvitation] = {}
         self.listener: asyncio.AbstractServer | None = None
         self.link_monitor: asyncio.Task | None = None
         self.client_tasks: set[asyncio.Task] = set()
@@ -178,6 +194,9 @@ class WorldServer:
         while True:
             await asyncio.sleep(0.25)
             now = time.monotonic()
+            for invitation in tuple(self.direct_invitations.values()):
+                if now >= invitation.deadline:
+                    await self._close_direct_invitation(invitation, "expired")
             for link in tuple(self.link_sessions.values()):
                 if now - link.last_progress_at >= LINK_PROGRESS_TIMEOUT and not any(
                     now < link.save_deadlines[player_id] for player_id in link.saving_players
@@ -477,6 +496,82 @@ class WorldServer:
             "reason": reason,
         }
 
+    def _direct_invitation_for(self, player_id: str) -> DirectInvitation | None:
+        return next((invite for invite in self.direct_invitations.values()
+                     if player_id in invite.players), None)
+
+    def _direct_neighbors(self, a: str, b: str) -> bool:
+        if a not in self.sessions or b not in self.sessions:
+            return False
+        first, second = self._player_by_id(a), self._player_by_id(b)
+        return (
+            self.sessions[a].world_id == self.sessions[b].world_id
+            and (first["mapGroup"], first["mapNum"]) == (second["mapGroup"], second["mapNum"])
+            and abs(first["x"] - second["x"]) + abs(first["y"] - second["y"]) == 1
+        )
+
+    async def _close_direct_invitation(self, invitation: DirectInvitation, reason: str) -> None:
+        if self.direct_invitations.pop(invitation.token, None) is None:
+            return
+        peers = [self.sessions[id_] for id_ in invitation.players if id_ in self.sessions]
+        for peer in peers:
+            key = (peer.world_id, DIRECT_LINK_TYPES[invitation.activity], f"direct:{invitation.token}")
+            if peer.player_id in self.link_waiting.get(key, []):
+                del self.link_waiting[key]
+                self._write(peer.writer, self._link_join_failure(peer, reason))
+            self._write(peer.writer, {"type": "direct_closed", "token": invitation.token, "reason": reason})
+        await asyncio.gather(*(self._drain(peer.writer) for peer in peers), return_exceptions=True)
+
+    async def _handle_direct_invitation(self, session: ClientSession, message: dict[str, Any]) -> None:
+        player_id = session.player_id
+        kind = message["type"]
+        if kind == "direct_invite":
+            target = message.get("target")
+            activity = message.get("activity")
+            if (not isinstance(activity, str) or activity not in DIRECT_LINK_TYPES
+                or not isinstance(target, str) or not self._direct_neighbors(player_id, target)
+                or any(self._direct_invitation_for(id_) or id_ in self.player_link_sessions
+                       or self.sessions[id_].state_flags & 4
+                       or any(id_ in waiting for waiting in self.link_waiting.values())
+                       for id_ in (player_id, target))):
+                await self._send(session.writer, {"type": "direct_closed", "token": 0, "reason": "unavailable"})
+                return
+            token = uuid.uuid4().int & 0xFFFFFFFF
+            while token == 0 or token in self.direct_invitations:
+                token = uuid.uuid4().int & 0xFFFFFFFF
+            invitation = DirectInvitation(token, activity, player_id, target, time.monotonic() + 20)
+            self.direct_invitations[token] = invitation
+            recipient = self.sessions[target]
+            self._write(session.writer, {"type": "direct_sent", "token": token, "activity": activity})
+            self._write(recipient.writer, {"type": "direct_offer", "token": token, "activity": activity,
+                                          "peer": self._player_by_id(player_id)})
+            await asyncio.gather(self._drain(session.writer), self._drain(recipient.writer),
+                                 return_exceptions=True)
+            return
+
+        token = message.get("token")
+        invitation = self._direct_invitation_for(player_id)
+        if invitation is None or (
+            invitation.token != token and not (kind == "direct_cancel" and token == 0 and player_id == invitation.sender)
+        ):
+            if kind == "direct_reply":
+                await self._send(session.writer, {"type": "direct_closed", "token": 0, "reason": "unavailable"})
+            return
+        if kind == "direct_cancel":
+            await self._close_direct_invitation(invitation, "cancelled")
+        elif player_id == invitation.target and not invitation.accepted:
+            if (message.get("accept") is not True or time.monotonic() >= invitation.deadline
+                or not self._direct_neighbors(*invitation.players)):
+                await self._close_direct_invitation(invitation, "declined_or_unavailable")
+                return
+            invitation.accepted = True
+            invitation.deadline = time.monotonic() + LINK_CONTINUATION_TIMEOUT
+            peers = [self.sessions[id_] for id_ in invitation.players]
+            for peer in peers:
+                self._write(peer.writer, {"type": "direct_ready", "token": invitation.token,
+                                         "activity": invitation.activity})
+            await asyncio.gather(*(self._drain(peer.writer) for peer in peers), return_exceptions=True)
+
     async def _handle_link_join(self, session: ClientSession, message: dict[str, Any]) -> None:
         link_type = self._integer(message.get("linkType"), 0, 0xFFFF, "linkType")
         required_players = LINK_TYPE_PLAYER_COUNTS.get(link_type)
@@ -491,20 +586,32 @@ class WorldServer:
         session.link_request_id = (
             self._integer(request_id, 1, 2**31 - 1, "requestId") if request_id is not None else None
         )
+        direct_token = message.get("directToken")
+        direct = self._direct_invitation_for(session.player_id)
         continuation = None
-        if link_type == 0x1144:
+        if direct_token is not None:
+            if (direct is None or direct.token != direct_token or not direct.accepted
+                or time.monotonic() >= direct.deadline or DIRECT_LINK_TYPES[direct.activity] != link_type
+                or not self._direct_neighbors(*direct.players)):
+                await self._send(session.writer, self._link_join_failure(session, "direct_partner_unavailable"))
+                return
+            continuation = f"direct:{direct.token}"
+        elif direct is not None:
+            await self._close_direct_invitation(direct, "entered_cable_club")
+
+        if direct_token is None and link_type == 0x1144:
             if session.last_link_type not in (0x1111, 0x1122, 0x1133):
                 await self._send(session.writer, self._link_join_failure(session, "link_session_required"))
                 return
             continuation = session.last_link_session_id
-        elif link_type == 0x1122 and session.last_link_type in (0x1133, 0x1144):
+        elif direct_token is None and link_type == 0x1122 and session.last_link_type in (0x1133, 0x1144):
             continuation = session.last_link_session_id
-        elif link_type == 0x2211 and session.last_link_type in (0x2233, 0x2244, 0x2255):
+        elif direct_token is None and link_type == 0x2211 and session.last_link_type in (0x2233, 0x2244, 0x2255):
             continuation = session.last_link_session_id
             required_players = session.last_link_player_count
 
         key = (session.world_id, link_type, continuation)
-        if continuation is not None and sum(
+        if direct_token is None and continuation is not None and sum(
             peer.last_link_session_id == continuation for peer in self.sessions.values()
         ) < required_players:
             await self._send(session.writer, self._link_join_failure(session, "link_partner_unavailable"))
@@ -535,7 +642,10 @@ class WorldServer:
                     self.link_waiting.setdefault(key, []).append(player_id)
             return
 
-        if continuation is not None:
+        if direct_token is not None:
+            player_ids = direct.players
+            del self.direct_invitations[direct.token]
+        elif continuation is not None:
             player_ids = tuple(sorted(player_ids, key=lambda player_id: self.sessions[player_id].last_link_slot))
 
         session_id = uuid.uuid4().hex
@@ -644,6 +754,9 @@ class WorldServer:
 
     async def _handle_message(self, session: ClientSession, message: dict[str, Any]) -> bool:
         message_type = message.get("type")
+        if message_type in ("direct_invite", "direct_reply", "direct_cancel"):
+            await self._handle_direct_invitation(session, message)
+            return True
         if message_type == "heartbeat":
             await self._expire_battle_invitations()
             now = int(time.time())
@@ -680,6 +793,9 @@ class WorldServer:
             return True
         if message_type == "link_leave":
             await self._leave_link(session.player_id, "player_left_link")
+            direct = self._direct_invitation_for(session.player_id)
+            if direct is not None and direct.accepted:
+                await self._close_direct_invitation(direct, "cancelled")
             await self._send(session.writer, {"type": "link_left"})
             return True
         if message_type == "leave":
@@ -790,6 +906,9 @@ class WorldServer:
         session.last_seq = sequence
         session.last_update_at = now
         state = self._player_by_id(session.player_id)
+        direct = self._direct_invitation_for(session.player_id)
+        if direct is not None and not self._direct_neighbors(*direct.players):
+            await self._close_direct_invitation(direct, "moved_away")
         await self._send(session.writer, {"type": "state_ack", "seq": sequence})
         await self._broadcast(
             session.world_id,
@@ -808,6 +927,9 @@ class WorldServer:
         )
         self.db.commit()
         await self._leave_link(session.player_id, "player_disconnected")
+        direct = self._direct_invitation_for(session.player_id)
+        if direct is not None:
+            await self._close_direct_invitation(direct, "player_disconnected")
         # Cancel pending invitations involving a player who left.
         for battle_id, battle in list(self.battle_sessions.items()):
             if battle["status"] != "pending" or session.player_id not in (battle["challenger"], battle["target"]):

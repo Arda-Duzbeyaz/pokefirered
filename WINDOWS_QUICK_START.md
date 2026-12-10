@@ -68,6 +68,11 @@ copies of this ROM build, but each must keep their own save file.
 
 ## Test native Cable Club battles and trades
 
+You can also start a Single Battle or trade on the same map, including
+inside a cave. Face an adjacent online trainer and press **A**, then choose
+**Battle** or **Trade**. The other trainer accepts or declines in their
+game. Use the matching ROM, map, bridge and server from the current kit.
+
 This unified development build includes an experimental transport for FireRed's existing
 Cable Club link protocol. It does not replace the original battle or trade
 rules.

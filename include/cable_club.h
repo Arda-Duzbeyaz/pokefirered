@@ -1,5 +1,6 @@
 #ifndef GUARD_CABLE_CLUB_H
 #define GUARD_CABLE_CLUB_H
+void CableClub_StartDirectActivity(bool8 trade);
 
 void Task_WaitForLinkPlayerConnection(u8 taskId);
 u8 CreateTask_ReestablishCableClubLink(void);

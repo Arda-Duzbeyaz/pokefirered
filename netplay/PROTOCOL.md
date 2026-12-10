@@ -163,5 +163,19 @@ continue during the save window. Peers receive `link_end`. The bridge delivers
 queued commands before signalling the end, including native close commands
 already queued by the server. This leaves the overworld session available.
 
-Play takes place through the native Cable Club menus. The separate invitation
-broker records consent for possible future overworld challenges.
+## Overworld invitations
+
+The ROM and bridge share a 40-byte `gNetplayDirectMailbox` with magic
+`0x444C4E54`. It carries menu commands, invitation events and a token for
+the first native link session. The bridge resolves this symbol from the
+linker map. The ROM publishes its command sequence after writing the command
+and argument.
+
+The bridge sends `direct_invite` with a target player ID and an activity
+(`battle` or `trade`). The server requires adjacent trainers on the same
+map in the same world. Only the invited trainer can accept via
+`direct_reply`. Both bridges receive `direct_ready` upon acceptance and
+include the token in their first `link_join`. The server pairs the invited
+trainers in their own queue. Native Cable Club handoff rules apply after
+that first phase. Leaving the map, moving out of range, cancellation,
+disconnect or expiry closes a pending invitation.

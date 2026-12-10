@@ -1,11 +1,21 @@
 #include "global.h"
+#include "cable_club.h"
+#include "event_data.h"
+#include "field_message_box.h"
 #include "netplay.h"
 #include "link.h"
 #include "field_player_avatar.h"
+#include "main.h"
 #include "overworld.h"
+#include "pokemon.h"
+#include "script.h"
+#include "script_menu.h"
+#include "task.h"
+#include "constants/menu.h"
 
 EWRAM_DATA volatile struct NetplayMailbox gNetplayMailbox;
 EWRAM_DATA volatile struct NetplayLinkMailbox gNetplayLinkMailbox;
+EWRAM_DATA volatile struct NetplayDirectMailbox gNetplayDirectMailbox;
 typedef char NetplayMailboxSizeMustBe64Bytes[(sizeof(struct NetplayMailbox) == 64) ? 1 : -1];
 typedef char NetplayLinkMailboxSizeMustBe1320Bytes[(sizeof(struct NetplayLinkMailbox) == 1320) ? 1 : -1];
 typedef char NetplayLinkTxPacketSizeMustBe16Bytes[(sizeof(struct NetplayLinkTxPacket) == 16) ? 1 : -1];
@@ -13,6 +23,30 @@ typedef char NetplayLinkRxPacketSizeMustBe64Bytes[(sizeof(struct NetplayLinkRxPa
 
 static bool8 sNetplayInitialized;
 static bool8 sNetplayBattleSave;
+static u8 sDirectActivity;
+static u32 sDirectEventSequence;
+static u32 sDirectMenuArgument;
+static u32 sDirectWaitingToken;
+static u16 sDirectWaitFrames;
+
+enum
+{
+    DIRECT_ACCEPT = 3,
+    DIRECT_DECLINE,
+    DIRECT_CANCEL,
+};
+
+enum
+{
+    DIRECT_OFFER = 1,
+    DIRECT_READY,
+    DIRECT_CLOSED,
+    DIRECT_SENT,
+};
+
+static const u8 sText_WaitingForTrainer[] = _("Waiting for the other TRAINER.\nPress B to cancel.");
+static const u8 sText_InvitationEnded[] = _("The invitation ended.");
+static const u8 sText_DirectPartyUnavailable[] = _("Your party isn't ready for that.");
 static u32 sLastRemoteSequence;
 static struct NetplayPlayerState sLastPublishedState;
 static struct NetplayPlayerState sRemotePlayers[NETPLAY_REMOTE_PLAYER_COUNT];
@@ -105,10 +139,174 @@ void Netplay_Init(void)
 
     sNetplayInitialized = TRUE;
     sNetplayBattleSave = FALSE;
+    memset((void *)&gNetplayDirectMailbox, 0, sizeof(gNetplayDirectMailbox));
+    gNetplayDirectMailbox.magic = NETPLAY_DIRECT_MAILBOX_MAGIC;
+    sDirectActivity = 0;
+    sDirectEventSequence = 0;
+    sDirectWaitFrames = 0;
 
     /* Publish both signatures last so the desktop bridge never sees a half-init. */
     gNetplayLinkMailbox.magic = NETPLAY_LINK_MAILBOX_MAGIC;
     gNetplayMailbox.magic = NETPLAY_MAILBOX_MAGIC;
+}
+
+static void SendDirectCommand(u32 command, u32 argument)
+{
+    gNetplayDirectMailbox.argument = argument;
+    gNetplayDirectMailbox.command = command;
+    gNetplayDirectMailbox.commandSequence++;
+}
+
+static bool8 CanPlayDirect(u8 activity)
+{
+    u8 i;
+    u8 usable = 0;
+    u8 count = CalculatePlayerPartyCount();
+
+    for (i = 0; i < count; i++)
+        if (GetMonData(&gPlayerParty[i], MON_DATA_HP) != 0
+         && !GetMonData(&gPlayerParty[i], MON_DATA_IS_EGG))
+            usable++;
+
+    return usable != 0 && (activity != NETPLAY_DIRECT_TRADE || count >= 2);
+}
+
+static void EndDirectWaiting(void)
+{
+    sDirectWaitFrames = 0;
+    sDirectWaitingToken = 0;
+    HideFieldMessageBox();
+    UnlockPlayerFieldControls();
+}
+
+static void Task_ChooseDirectActivity(u8 taskId)
+{
+    u8 offer = gTasks[taskId].data[0];
+    u8 activity;
+    u8 result = gSpecialVar_Result;
+
+    if (result == SCR_MENU_UNSET)
+        return;
+    DestroyTask(taskId);
+    activity = offer ? offer : result + NETPLAY_DIRECT_BATTLE;
+    if (!Netplay_LinkCanStart() || (offer ? result != 0 : result >= 2))
+    {
+        if (offer)
+            SendDirectCommand(DIRECT_DECLINE, sDirectMenuArgument);
+        UnlockPlayerFieldControls();
+        return;
+    }
+    if (!CanPlayDirect(activity))
+    {
+        if (offer)
+            SendDirectCommand(DIRECT_DECLINE, sDirectMenuArgument);
+        UnlockPlayerFieldControls();
+        ShowFieldAutoScrollMessage(sText_DirectPartyUnavailable);
+        return;
+    }
+
+    sDirectWaitingToken = offer ? sDirectMenuArgument : 0;
+    SendDirectCommand(offer ? DIRECT_ACCEPT : activity, sDirectMenuArgument);
+    sDirectWaitFrames = 1800;
+    ShowFieldAutoScrollMessage(sText_WaitingForTrainer);
+}
+
+bool8 Netplay_TryInteract(s16 x, s16 y, u8 elevation)
+{
+    u32 peer;
+
+    if (!Netplay_LinkCanStart() || IsLinkOpen() || sDirectActivity || sDirectWaitFrames)
+        return FALSE;
+    peer = Overworld_GetNetplayTrainerAt(x, y, elevation);
+    if (!peer || !ScriptMenu_Multichoice(18, 1, MULTICHOICE_NETPLAY_ACTIVITIES, FALSE))
+        return FALSE;
+    sDirectMenuArgument = peer;
+    CreateTask(Task_ChooseDirectActivity, 90);
+    return TRUE;
+}
+
+static bool8 IsDirectPeerNearby(u32 peer)
+{
+    s16 x, y;
+    u8 elevation = PlayerGetElevation();
+
+    PlayerGetDestCoords(&x, &y);
+    return peer != 0
+        && (Overworld_GetNetplayTrainerAt(x - 1, y, elevation) == peer
+         || Overworld_GetNetplayTrainerAt(x + 1, y, elevation) == peer
+         || Overworld_GetNetplayTrainerAt(x, y - 1, elevation) == peer
+         || Overworld_GetNetplayTrainerAt(x, y + 1, elevation) == peer);
+}
+
+void Netplay_PollDirect(void)
+{
+    u32 sequence = gNetplayDirectMailbox.eventSequence;
+    u32 event = gNetplayDirectMailbox.event;
+    u32 token = gNetplayDirectMailbox.eventToken;
+    u8 activity = gNetplayDirectMailbox.activity;
+    u8 taskId;
+
+    if ((!Netplay_LinkCanStart() || (event == DIRECT_CLOSED && token == sDirectMenuArgument))
+     && FuncIsActiveTask(Task_ChooseDirectActivity))
+        ScriptMenu_CloseNetplayChoice();
+
+    if (sDirectWaitFrames && (!Netplay_LinkCanStart() || JOY_NEW(B_BUTTON) || --sDirectWaitFrames == 0))
+    {
+        if (Netplay_LinkCanStart())
+            SendDirectCommand(DIRECT_CANCEL, sDirectWaitingToken);
+        EndDirectWaiting();
+    }
+
+    if (sequence == sDirectEventSequence || sDirectActivity)
+        return;
+    if (event == DIRECT_OFFER)
+    {
+        if (ArePlayerFieldControlsLocked() || !Netplay_LinkCanStart() || IsLinkOpen()
+         || !IsDirectPeerNearby(gNetplayDirectMailbox.peer))
+            return;
+        if (!CanPlayDirect(activity))
+        {
+            SendDirectCommand(DIRECT_DECLINE, token);
+        }
+        else if (ScriptMenu_Multichoice(16, 1, activity == NETPLAY_DIRECT_BATTLE
+                                   ? MULTICHOICE_NETPLAY_BATTLE_OFFER : MULTICHOICE_NETPLAY_TRADE_OFFER, FALSE))
+        {
+            LockPlayerFieldControls();
+            sDirectMenuArgument = token;
+            taskId = CreateTask(Task_ChooseDirectActivity, 90);
+            gTasks[taskId].data[0] = activity;
+        }
+    }
+    else if (sDirectWaitFrames)
+    {
+        if (event == DIRECT_SENT && !sDirectWaitingToken)
+            sDirectWaitingToken = token;
+        else if (event == DIRECT_READY && (!sDirectWaitingToken || token == sDirectWaitingToken))
+        {
+            EndDirectWaiting();
+            LockPlayerFieldControls();
+            sDirectActivity = activity;
+            gNetplayDirectMailbox.linkToken = token;
+            CableClub_StartDirectActivity(activity == NETPLAY_DIRECT_TRADE);
+        }
+        else if (event == DIRECT_CLOSED && (!token || !sDirectWaitingToken || token == sDirectWaitingToken))
+        {
+            EndDirectWaiting();
+            ShowFieldAutoScrollMessage(sText_InvitationEnded);
+        }
+    }
+    sDirectEventSequence = sequence;
+}
+
+bool8 Netplay_IsDirectActivity(void)
+{
+    return sDirectActivity != 0;
+}
+
+void Netplay_ClearDirectActivity(void)
+{
+    sDirectActivity = 0;
+    gNetplayDirectMailbox.linkToken = 0;
 }
 
 static void PublishLocalPlayerState(void)

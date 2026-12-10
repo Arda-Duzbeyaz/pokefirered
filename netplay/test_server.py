@@ -31,7 +31,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         await self.server.close()
         self.temp_dir.cleanup()
 
-    async def connect(self, name, player_id=None, resume_token=None):
+    async def connect(self, name, player_id=None, resume_token=None, position=None):
         reader, writer = await asyncio.open_connection(*self.address)
         self.clients.append((reader, writer))
         hello = {
@@ -43,6 +43,8 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         if player_id is not None:
             hello["playerId"] = player_id
             hello["resumeToken"] = resume_token
+        if position is not None:
+            hello["initialState"] = dict(zip(("mapGroup", "mapNum", "x", "y"), position), facing=1)
         writer.write(json.dumps(hello).encode("utf-8") + b"\n")
         await writer.drain()
         return reader, writer, await read_message(reader)
@@ -193,6 +195,78 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_ready["type"], "link_ready")
         self.assertEqual(second_ready["type"], "link_ready")
         return first_ready, second_ready
+
+    async def direct_message(self, client, **message):
+        client[1].write(json.dumps(message).encode() + b'\n')
+        await client[1].drain()
+
+    async def test_overworld_invite_pairs_only_the_two_consented_trainers(self):
+        first = await self.connect("RED", position=(1, 37, 11, 15))
+        second = await self.connect("BLUE", position=(1, 37, 12, 15))
+        await read_message(first[0])
+        third = await self.connect("LEAF", position=(1, 37, 16, 15))
+        await read_message(first[0])
+        await read_message(second[0])
+        await self.direct_message(third, type="link_join", linkType=0x1133)
+        self.assertEqual((await read_message(third[0]))["type"], "link_waiting")
+
+        await self.direct_message(first, type="direct_invite", target=second[2]["playerId"], activity="trade")
+        sent = await read_message(first[0])
+        offer = await read_message(second[0])
+        self.assertEqual((sent["type"], offer["type"], offer["activity"]), ("direct_sent", "direct_offer", "trade"))
+        self.assertEqual(offer["peer"]["playerId"], first[2]["playerId"])
+        token = sent["token"]
+        await self.direct_message(third, type="direct_reply", token=token, accept=True)
+        await self.direct_message(first, type="link_join", linkType=0x1133, directToken=token)
+        self.assertEqual((await read_message(first[0]))["type"], "link_join_failed")
+        await self.direct_message(second, type="direct_reply", token=token, accept=True)
+        for client in (first, second):
+            self.assertEqual((await read_message(client[0]))["type"], "direct_ready")
+        await self.direct_message(second, type="link_join", linkType=0x1133, directToken=token)
+        self.assertEqual((await read_message(second[0]))["type"], "link_waiting")
+        await self.direct_message(first, type="link_join", linkType=0x1133, directToken=token)
+        for slot, client in enumerate((first, second)):
+            ready = await read_message(client[0])
+            self.assertEqual((ready["type"], ready["playerSlot"]), ("link_ready", slot))
+            self.assertEqual([p["playerId"] for p in ready["players"]], [first[2]["playerId"], second[2]["playerId"]])
+
+    async def test_overworld_invites_require_neighbors_and_allow_declining(self):
+        first = await self.connect("RED", position=(1, 37, 11, 15))
+        second = await self.connect("BLUE", position=(1, 38, 12, 15))
+        await read_message(first[0])
+        await self.direct_message(first, type="direct_invite", target=second[2]["playerId"], activity="battle")
+        self.assertEqual((await read_message(first[0]))["reason"], "unavailable")
+
+        await self.direct_message(second, type="move", seq=1, mapGroup=1, mapNum=37, x=12, y=15, facing=1)
+        await read_message(second[0])
+        await read_message(first[0])
+        await self.direct_message(first, type="direct_invite", target=second[2]["playerId"], activity="battle")
+        await read_message(first[0])
+        offer = await read_message(second[0])
+        await self.direct_message(second, type="direct_reply", token=offer["token"], accept=False)
+        for client in (first, second):
+            self.assertEqual((await read_message(client[0]))["type"], "direct_closed")
+            await self.direct_message(client, type="heartbeat")
+            self.assertEqual((await read_message(client[0]))["type"], "pong")
+
+    async def test_leaving_a_map_cancels_an_accepted_invitation_and_its_waiting_link(self):
+        a = await self.connect("RED", position=(1, 37, 11, 15))
+        b = await self.connect("BLUE", position=(1, 37, 12, 15))
+        await read_message(a[0])
+        await self.direct_message(a, type="direct_invite", target=b[2]["playerId"], activity="battle")
+        sent, offer = await asyncio.gather(read_message(a[0]), read_message(b[0]))
+        self.assertEqual(sent["token"], offer["token"])
+        token = sent["token"]
+        await self.direct_message(b, type="direct_reply", token=token, accept=True)
+        await asyncio.gather(read_message(a[0]), read_message(b[0]))
+        await self.direct_message(a, type="link_join", linkType=0x2233, directToken=token)
+        self.assertEqual((await read_message(a[0]))["type"], "link_waiting")
+        await self.direct_message(b, type="move", seq=1, mapGroup=1, mapNum=38, x=12, y=15, facing=1)
+        self.assertEqual((await read_message(a[0]))["type"], "link_join_failed")
+        for client in (a, b):
+            self.assertEqual((await read_message(client[0]))["reason"], "moved_away")
+        self.assertFalse(self.server.link_waiting)
+        self.assertFalse(self.server.direct_invitations)
 
     async def test_link_session_waits_for_matching_partner_and_assigns_slots(self):
         first = await self.connect("ASH")

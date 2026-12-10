@@ -69,6 +69,9 @@
 #define MULTICHOICE_62                                         62
 #define MULTICHOICE_JOIN_OR_LEAD                               63
 #define MULTICHOICE_TRAINER_TOWER_MODE                         64
+#define MULTICHOICE_NETPLAY_ACTIVITIES                         65
+#define MULTICHOICE_NETPLAY_BATTLE_OFFER                        66
+#define MULTICHOICE_NETPLAY_TRADE_OFFER                         67
 
 #define MULTICHOICE_NONE                                      255
 
