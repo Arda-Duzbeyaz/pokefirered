@@ -4,7 +4,7 @@
 #include "overworld.h"
 
 EWRAM_DATA volatile struct NetplayMailbox gNetplayMailbox;
-typedef char NetplayMailboxSizeMustBe52Bytes[(sizeof(struct NetplayMailbox) == 52) ? 1 : -1];
+typedef char NetplayMailboxSizeMustBe64Bytes[(sizeof(struct NetplayMailbox) == 64) ? 1 : -1];
 
 static bool8 sNetplayInitialized;
 static u32 sLastRemoteSequence;
