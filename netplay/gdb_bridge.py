@@ -66,7 +66,7 @@ def parse_map_symbol(map_path: str | Path, symbol: str = "gNetplayMailbox") -> i
 class GDBRemote:
     """Small synchronous GDB Remote Serial Protocol client for mGBA's stub."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 2345, timeout: float = 2.0):
+    def __init__(self, host: str = "127.0.0.1", port: int = 2345, timeout: float = 5.0):
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.settimeout(timeout)
 
@@ -110,18 +110,21 @@ class GDBRemote:
 
     def command(self, command: str) -> str:
         packet = encode_packet(command.encode("ascii"))
-        self.sock.sendall(packet)
-        first = self._recv_exact(1)
-        if first == b"-":
+        try:
             self.sock.sendall(packet)
             first = self._recv_exact(1)
-        if first not in (b"+", b"$"):
-            raise BridgeError(f"unexpected GDB acknowledgement: {first!r}")
-        if first == b"$":
-            # In no-ack mode the response packet follows immediately; do not
-            # send an ACK byte that could be mistaken for the next command.
-            return self._recv_packet(marker_consumed=True, acknowledge=False).decode("ascii")
-        return self._recv_packet().decode("ascii")
+            if first == b"-":
+                self.sock.sendall(packet)
+                first = self._recv_exact(1)
+            if first not in (b"+", b"$"):
+                raise BridgeError(f"unexpected GDB acknowledgement: {first!r}")
+            if first == b"$":
+                # In no-ack mode the response packet follows immediately; do not
+                # send an ACK byte that could be mistaken for the next command.
+                return self._recv_packet(marker_consumed=True, acknowledge=False).decode("ascii")
+            return self._recv_packet().decode("ascii")
+        except socket.timeout as error:
+            raise BridgeError(f"mGBA GDB command {command!r} timed out") from error
 
     def read_memory(self, address: int, size: int) -> bytes:
         response = self.command(f"m{address:x},{size:x}")
@@ -525,7 +528,7 @@ def main() -> None:
     parser.add_argument("--trainer-name", required=True)
     parser.add_argument("--gender", type=int, choices=(0, 1), default=0)
     parser.add_argument("--identity-file", default=str(Path.home() / ".firered-netplay-identity.json"))
-    parser.add_argument("--poll-interval", type=float, default=0.05)
+    parser.add_argument("--poll-interval", type=float, default=0.1)
     args = parser.parse_args()
     if not args.map_file and args.mailbox_address is None:
         parser.error("provide --map-file or --mailbox-address")
