@@ -23,17 +23,11 @@ Python's standard library; no `pip install` is required.
 3. In mGBA, open **Tools → GDB** (the exact menu wording can vary by build),
    keep the bind address at `127.0.0.1`, set port `2345`, and start the GDB
    server. Do not expose the GDB server to your network.
-4. Open PowerShell in `C:\\FireRedMultiplayer` and start the world server:
+4. Double-click `netplay\\start-server.bat`. Leave its black server window open.
 
-   ```powershell
-   .\\netplay\\start-server.ps1
-   ```
-
-5. Open a second PowerShell window in the same folder and start the bridge:
-
-   ```powershell
-   .\\netplay\\start-bridge.ps1 -TrainerName ARDA
-   ```
+5. Double-click `netplay\\start-bridge.bat`. Enter your trainer name (for example
+   `ARDA`), GDB port `2345`, world host `127.0.0.1`, and gender (`0` male,
+   `1` female). Leave this window open too.
 
 6. Wait for the bridge to print that it connected to the world and mGBA GDB
    server. Enter the in-game overworld and walk a few tiles. The bridge reads
@@ -50,11 +44,8 @@ For a second local player on the same PC:
    each ROM copy). Do not point both instances at the same save file.
 3. In the second mGBA instance, start its GDB server bound to `127.0.0.1` on
    port `2346`.
-4. In another PowerShell window, run:
-
-   ```powershell
-   .\\netplay\\start-bridge.ps1 -TrainerName FRIEND -GdbPort 2346
-   ```
+4. Double-click `netplay\\start-bridge.bat` again. Enter `FRIEND`, GDB port
+   `2346`, world host `127.0.0.1`, and the avatar gender.
 
 Use two independent mGBA processes, not **File → New multiplayer window**:
 that menu connects the emulators with a local link cable, whereas this first
@@ -117,7 +108,7 @@ not delete the file if you want to keep that trainer identity.
   `netplay` folder, or pass `-MapFile "C:\\path\\to\\pokefirered_modern.map"`.
 - **Cannot connect to GDB:** make sure mGBA's GDB server is running on the same
   port passed to `-GdbPort` and bound to `127.0.0.1`.
-- **Cannot connect to world:** start `start-server.ps1` first; check the server
+- **Cannot connect to world:** start `start-server.bat` first; check the server
   host/port and Windows Firewall.
 - **No remote trainer appears:** both players must be in the overworld on the
   same map, and both bridges must be connected. This is the first live runtime
