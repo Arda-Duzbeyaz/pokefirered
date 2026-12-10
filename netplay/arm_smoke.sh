@@ -61,7 +61,7 @@ ld.lld --unresolved-symbols=ignore-all \
     -o "$TMP_DIR/mailbox.elf" "$TMP_DIR/netplay.o"
 
 SYMBOL_LINE="$(nm -S "$TMP_DIR/mailbox.elf" | awk '$4 == "gNetplayMailbox" { print $1, $2, $4 }')"
-EXPECTED="0201c000 00000034 gNetplayMailbox"
+EXPECTED="0201c000 00000040 gNetplayMailbox"
 if [[ "$SYMBOL_LINE" != "$EXPECTED" ]]; then
     echo "Unexpected mailbox symbol layout:" >&2
     echo "  got:      $SYMBOL_LINE" >&2
@@ -69,5 +69,5 @@ if [[ "$SYMBOL_LINE" != "$EXPECTED" ]]; then
     exit 1
 fi
 
-echo "Mailbox link smoke test passed: gNetplayMailbox @ 0x0201C000, size 52 bytes."
+echo "Mailbox link smoke test passed: gNetplayMailbox @ 0x0201C000, size 64 bytes."
 echo "Both modified C translation units compiled to ARM EABI object files."
