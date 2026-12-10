@@ -48,8 +48,9 @@ to the same local world server and both trainers appear. The
 Club transport: a separate EWRAM link mailbox, a ROM-side adapter around
 FireRed's existing link command queues, server-side matching by native link
 type, and ordered full-frame relay for two-player and four-player sessions.
-These changes still require the full ARM ROM build, linker-map verification,
-and live Cable Club battle/trade tests. A working presence test and passing
+These changes now pass the full ARM ROM build and linker-map verification,
+including the compact 1,320-byte link mailbox. The user has not yet run the
+new Cable Club battle/trade build in mGBA. A working presence test and passing
 host tests do not establish that native battles or trades are complete.
 Pokémon ownership synchronization, shared story state, and public-internet
 security remain outside the current implementation. The GDB bridge is a
