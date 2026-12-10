@@ -28,6 +28,15 @@ MAX_LINE_BYTES = 4096
 MAX_PLAYERS_PER_WORLD = 4
 MAX_TRAINER_NAME_LENGTH = 7  # FireRed's PLAYER_NAME_LENGTH
 CLIENT_HEARTBEAT_TIMEOUT_SECONDS = 30.0
+LINK_TYPE_PLAYER_COUNTS = {
+    0x1111: 2,  # LINKTYPE_TRADE
+    0x1133: 2,  # LINKTYPE_TRADE_SETUP
+    0x2211: 2,  # LINKTYPE_BATTLE
+    0x2233: 2,  # LINKTYPE_SINGLE_BATTLE
+    0x2244: 2,  # LINKTYPE_DOUBLE_BATTLE
+    0x2255: 4,  # LINKTYPE_MULTI_BATTLE
+}
+LINK_COMMAND_WORDS = 8
 WORLD_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
@@ -49,6 +58,16 @@ class ClientSession:
     last_update_at: float = 0.0
 
 
+@dataclass
+class LinkSession:
+    session_id: str
+    world_id: str
+    link_type: int
+    player_ids: tuple[str, ...]
+    slots: dict[str, int]
+    last_sequences: dict[str, int]
+
+
 class WorldServer:
     """Persistent player records with live, per-world presence."""
 
@@ -68,6 +87,12 @@ class WorldServer:
         self.db.execute("UPDATE players SET online = 0")
         self.db.commit()
         self.sessions: dict[str, ClientSession] = {}
+        # Cable Club link sessions are ephemeral and never persisted. Players
+        # must both request the same native FireRed link type before packets
+        # can be exchanged.
+        self.link_waiting: dict[tuple[str, int], list[str]] = {}
+        self.link_sessions: dict[str, LinkSession] = {}
+        self.player_link_sessions: dict[str, str] = {}
         self.listener: asyncio.AbstractServer | None = None
 
     def _create_schema(self) -> None:
@@ -292,6 +317,142 @@ class WorldServer:
         row = self.db.execute("SELECT * FROM players WHERE player_id = ?", (player_id,)).fetchone()
         return self._public_player(row)
 
+    async def _end_link_session(self, session_id: str, reason: str) -> None:
+        link = self.link_sessions.pop(session_id, None)
+        if link is None:
+            return
+        for player_id in link.player_ids:
+            self.player_link_sessions.pop(player_id, None)
+        notification = {
+            "type": "link_end",
+            "sessionId": session_id,
+            "reason": reason,
+        }
+        recipients = [
+            self.sessions[player_id].writer
+            for player_id in link.player_ids
+            if player_id in self.sessions
+        ]
+        if recipients:
+            await asyncio.gather(
+                *(self._send(writer, notification) for writer in recipients),
+                return_exceptions=True,
+            )
+
+    async def _leave_link(self, player_id: str, reason: str) -> None:
+        for key, waiting in list(self.link_waiting.items()):
+            if player_id in waiting:
+                waiting.remove(player_id)
+            if not waiting:
+                self.link_waiting.pop(key, None)
+        session_id = self.player_link_sessions.get(player_id)
+        if session_id is not None:
+            await self._end_link_session(session_id, reason)
+
+    async def _handle_link_join(self, session: ClientSession, message: dict[str, Any]) -> None:
+        link_type = self._integer(message.get("linkType"), 0, 0xFFFF, "linkType")
+        required_players = LINK_TYPE_PLAYER_COUNTS.get(link_type)
+        if required_players is None:
+            raise ProtocolError("unsupported_link_type", f"FireRed link type 0x{link_type:04X} is not supported")
+        if session.player_id in self.player_link_sessions:
+            raise ProtocolError("already_in_link_session", "leave the current link session before joining another")
+
+        key = (session.world_id, link_type)
+        waiting = self.link_waiting.setdefault(key, [])
+        if session.player_id in waiting:
+            raise ProtocolError("already_waiting", "this trainer is already waiting for a link partner")
+
+        waiting.append(session.player_id)
+        if len(waiting) < required_players:
+            await self._send(session.writer, {
+                "type": "link_waiting",
+                "linkType": link_type,
+                "requiredPlayers": required_players,
+                "waitingPlayers": len(waiting),
+            })
+            return
+
+        player_ids = tuple(waiting[:required_players])
+        del waiting[:required_players]
+        if not waiting:
+            self.link_waiting.pop(key, None)
+
+        # A disconnected participant must never be included in a new session.
+        if any(player_id not in self.sessions for player_id in player_ids):
+            for player_id in player_ids:
+                if player_id in self.sessions:
+                    self.link_waiting.setdefault(key, []).append(player_id)
+            return
+
+        session_id = uuid.uuid4().hex
+        slots = {player_id: slot for slot, player_id in enumerate(player_ids)}
+        link = LinkSession(
+            session_id=session_id,
+            world_id=session.world_id,
+            link_type=link_type,
+            player_ids=player_ids,
+            slots=slots,
+            last_sequences={player_id: 0 for player_id in player_ids},
+        )
+        self.link_sessions[session_id] = link
+        for player_id in player_ids:
+            self.player_link_sessions[player_id] = session_id
+
+        players = [self._player_by_id(player_id) for player_id in player_ids]
+        for player_id in player_ids:
+            peer = self.sessions[player_id]
+            await self._send(peer.writer, {
+                "type": "link_ready",
+                "sessionId": session_id,
+                "linkType": link_type,
+                "playerSlot": slots[player_id],
+                "playerCount": required_players,
+                "players": players,
+            })
+
+    async def _handle_link_packet(self, session: ClientSession, message: dict[str, Any]) -> None:
+        session_id = message.get("sessionId")
+        if not isinstance(session_id, str) or self.player_link_sessions.get(session.player_id) != session_id:
+            raise ProtocolError("link_session_required", "join a matching Cable Club session before sending link data")
+        link = self.link_sessions.get(session_id)
+        if link is None or session.player_id not in link.slots:
+            raise ProtocolError("link_session_ended", "the Cable Club session is no longer active")
+
+        sequence = self._integer(message.get("seq"), 1, 2**31 - 1, "seq")
+        if sequence <= link.last_sequences[session.player_id]:
+            raise ProtocolError("stale_link_sequence", "link packet sequence must increase")
+        words = message.get("words")
+        if not isinstance(words, list) or len(words) != LINK_COMMAND_WORDS:
+            raise ProtocolError("invalid_link_packet", f"link packet must contain exactly {LINK_COMMAND_WORDS} words")
+        checked_words = [
+            self._integer(word, 0, 0xFFFF, f"words[{index}]")
+            for index, word in enumerate(words)
+        ]
+
+        recipients = [
+            player_id for player_id in link.player_ids
+            if player_id != session.player_id
+        ]
+        if any(player_id not in self.sessions for player_id in recipients):
+            await self._end_link_session(session_id, "partner_disconnected")
+            raise ProtocolError("link_partner_disconnected", "a Cable Club partner disconnected")
+
+        link.last_sequences[session.player_id] = sequence
+        packet = {
+            "type": "link_packet",
+            "sessionId": session_id,
+            "seq": sequence,
+            "senderSlot": link.slots[session.player_id],
+            "words": checked_words,
+        }
+        for player_id in recipients:
+            await self._send(self.sessions[player_id].writer, packet)
+        await self._send(session.writer, {
+            "type": "link_ack",
+            "sessionId": session_id,
+            "seq": sequence,
+        })
+
     async def _handle_message(self, session: ClientSession, message: dict[str, Any]) -> bool:
         message_type = message.get("type")
         if message_type == "heartbeat":
@@ -304,10 +465,23 @@ class WorldServer:
         if message_type == "snapshot":
             await self._send(session.writer, {"type": "snapshot", "players": self._snapshot(session.world_id)})
             return True
+        if message_type == "link_join":
+            await self._handle_link_join(session, message)
+            return True
+        if message_type == "link_packet":
+            await self._handle_link_packet(session, message)
+            return True
+        if message_type == "link_leave":
+            await self._leave_link(session.player_id, "player_left_link")
+            await self._send(session.writer, {"type": "link_left"})
+            return True
         if message_type == "leave":
             return False
         if message_type != "move":
-            raise ProtocolError("unknown_message", "supported messages are heartbeat, snapshot, move and leave")
+            raise ProtocolError(
+                "unknown_message",
+                "supported messages are heartbeat, snapshot, move, link_join, link_packet, link_leave and leave",
+            )
 
         sequence = self._integer(message.get("seq"), 1, 2**31 - 1, "seq")
         if sequence <= session.last_seq:
@@ -339,8 +513,10 @@ class WorldServer:
         return True
 
     async def _leave(self, session: ClientSession) -> None:
-        if self.sessions.pop(session.player_id, None) is None:
+        if self.sessions.get(session.player_id) is not session:
             return
+        await self._leave_link(session.player_id, "player_disconnected")
+        self.sessions.pop(session.player_id, None)
         self.db.execute(
             "UPDATE players SET online = 0, last_seen = ? WHERE player_id = ?",
             (int(time.time()), session.player_id),
