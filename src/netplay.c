@@ -198,6 +198,7 @@ bool8 Netplay_LinkBegin(u16 linkType)
     switch (linkType)
     {
     case LINKTYPE_TRADE:
+    case LINKTYPE_TRADE_CONNECTING:
     case LINKTYPE_TRADE_SETUP:
     case LINKTYPE_BATTLE:
     case LINKTYPE_SINGLE_BATTLE:
