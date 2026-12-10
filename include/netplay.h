@@ -37,8 +37,8 @@ struct NetplayMailbox
 };
 
 #define NETPLAY_LINK_MAILBOX_MAGIC 0x4B4C4E54
-#define NETPLAY_LINK_MAILBOX_VERSION 1
-#define NETPLAY_LINK_QUEUE_CAPACITY 64
+#define NETPLAY_LINK_MAILBOX_VERSION 2
+#define NETPLAY_LINK_QUEUE_CAPACITY 16
 
 #define NETPLAY_LINK_GAME_JOIN_REQUESTED (1 << 0)
 
@@ -49,13 +49,11 @@ struct NetplayMailbox
 
 struct NetplayLinkTxPacket
 {
-    u32 frameSequence;
     u16 words[8];
 };
 
 struct NetplayLinkRxPacket
 {
-    u32 frameSequence;
     u16 words[4][8];
 };
 
@@ -80,7 +78,6 @@ struct NetplayLinkMailbox
     volatile u32 txReadSequence;
     volatile u32 rxWriteSequence;
     volatile u32 rxReadSequence;
-    volatile u32 nextFrameSequence;
     struct NetplayLinkTxPacket tx[NETPLAY_LINK_QUEUE_CAPACITY];
     struct NetplayLinkRxPacket rx[NETPLAY_LINK_QUEUE_CAPACITY];
 };
