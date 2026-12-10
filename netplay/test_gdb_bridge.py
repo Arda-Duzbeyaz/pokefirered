@@ -304,7 +304,7 @@ class GDBBridgeTests(unittest.TestCase):
                           "mapGroup": 2, "mapNum": 4, "x": 24, "y": 25},
         }
         slots = publish_remote_states(gdb, base, players, "local")
-        self.assertEqual(set(slots.values()), {0, 1})
+        self.assertEqual(set(slots.values()), {0, 1, 2})
         _, _, _, _, remote_sequence = MAILBOX_HEADER.unpack_from(gdb.data)
         self.assertEqual(remote_sequence, 2)
         remote0 = PLAYER_STATE.unpack_from(gdb.data, 28)
