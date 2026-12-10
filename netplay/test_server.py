@@ -178,14 +178,14 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
     async def _join_link_session(self, first, second, link_type=0x2233):
         first[1].write(json.dumps({
             "type": "link_join", "linkType": link_type,
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await first[1].drain()
         waiting = await read_message(first[0])
         self.assertEqual(waiting["type"], "link_waiting")
 
         second[1].write(json.dumps({
             "type": "link_join", "linkType": link_type,
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await second[1].drain()
         first_ready = await read_message(first[0])
         second_ready = await read_message(second[0])
@@ -221,7 +221,7 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
             "sessionId": session_id,
             "seq": 1,
             "words": words,
-        }).encode("utf-8") + b"\\n")
+        }).encode("utf-8") + b"\n")
         await first[1].drain()
 
         relayed = await read_message(second[0])
@@ -244,11 +244,11 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         second = await self.connect("MISTY")
         await read_message(first[0])
 
-        first[1].write(b'{"type":"link_join","linkType":8755}\\n')
+        first[1].write(b'{"type":"link_join","linkType":8755}\n')
         await first[1].drain()
         first_waiting = await read_message(first[0])
 
-        second[1].write(b'{"type":"link_join","linkType":8772}\\n')
+        second[1].write(b'{"type":"link_join","linkType":8772}\n')
         await second[1].drain()
         second_waiting = await read_message(second[0])
 
@@ -271,13 +271,13 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
 
         clients = [first, second, third, fourth]
         for client in clients[:3]:
-            client[1].write(b'{"type":"link_join","linkType":8789}\\n')
+            client[1].write(b'{"type":"link_join","linkType":8789}\n')
             await client[1].drain()
             waiting = await read_message(client[0])
             self.assertEqual(waiting["type"], "link_waiting")
             self.assertEqual(waiting["requiredPlayers"], 4)
 
-        fourth[1].write(b'{"type":"link_join","linkType":8789}\\n')
+        fourth[1].write(b'{"type":"link_join","linkType":8789}\n')
         await fourth[1].drain()
         ready = [await read_message(client[0]) for client in clients]
         self.assertTrue(all(message["type"] == "link_ready" for message in ready))
