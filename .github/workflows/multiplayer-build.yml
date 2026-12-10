@@ -149,13 +149,27 @@ jobs:
           import re
           from pathlib import Path
           text = Path("pokefirered_modern.map").read_text(errors="replace")
-          match = re.search(r"^\s*0x([0-9a-fA-F]{8})\s+gNetplayMailbox\b", text, re.MULTILINE)
-          if not match:
-              raise SystemExit("gNetplayMailbox was not found in the linker map")
-          address = int(match.group(1), 16)
-          if not 0x02000000 <= address < 0x02040000:
-              raise SystemExit(f"gNetplayMailbox is outside EWRAM: 0x{address:08X}")
-          print(f"gNetplayMailbox located in EWRAM at 0x{address:08X}")
+          symbols = {
+              "gNetplayMailbox": 64,
+              "gNetplayLinkMailbox": 5672,
+          }
+          addresses = {}
+          for symbol, size in symbols.items():
+              match = re.search(
+                  rf"^\s*0x([0-9a-fA-F]{{8}})\s+{symbol}\b",
+                  text,
+                  re.MULTILINE,
+              )
+              if not match:
+                  raise SystemExit(f"{symbol} was not found in the linker map")
+              address = int(match.group(1), 16)
+              if not 0x02000000 <= address or address + size > 0x02040000:
+                  raise SystemExit(f"{symbol} is outside EWRAM: 0x{address:08X}")
+              addresses[symbol] = (address, address + size)
+              print(f"{symbol} located in EWRAM at 0x{address:08X} ({size} bytes)")
+          first, second = addresses.values()
+          if first[0] < second[1] and second[0] < first[1]:
+              raise SystemExit("The presence and link mailboxes overlap in EWRAM")
           PY
           else
             echo "No multiplayer mailbox in this baseline ROM."
