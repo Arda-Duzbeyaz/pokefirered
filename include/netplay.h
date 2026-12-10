@@ -36,9 +36,67 @@ struct NetplayMailbox
     struct NetplayPlayerState remote[NETPLAY_REMOTE_PLAYER_COUNT];
 };
 
+#define NETPLAY_LINK_MAILBOX_MAGIC 0x4B4C4E54
+#define NETPLAY_LINK_MAILBOX_VERSION 1
+#define NETPLAY_LINK_QUEUE_CAPACITY 64
+
+#define NETPLAY_LINK_GAME_JOIN_REQUESTED (1 << 0)
+
+#define NETPLAY_LINK_BRIDGE_CONNECTED (1 << 0)
+#define NETPLAY_LINK_BRIDGE_WAITING (1 << 1)
+#define NETPLAY_LINK_BRIDGE_SESSION_READY (1 << 2)
+#define NETPLAY_LINK_BRIDGE_SESSION_FAILED (1 << 3)
+
+struct NetplayLinkTxPacket
+{
+    u32 frameSequence;
+    u16 words[8];
+};
+
+struct NetplayLinkRxPacket
+{
+    u32 frameSequence;
+    u16 words[4][8];
+};
+
+/*
+ * A second EWRAM mailbox carries native FireRed link-cable command frames.
+ * The game owns gameFlags, txWriteSequence, rxReadSequence and
+ * nextFrameSequence. The desktop bridge owns bridgeFlags, playerSlot,
+ * playerCount, txReadSequence and rxWriteSequence. Keeping producer/consumer
+ * counters separate avoids read-modify-write races between the two processes.
+ */
+struct NetplayLinkMailbox
+{
+    u32 magic;
+    u16 version;
+    u16 size;
+    volatile u32 gameFlags;
+    volatile u32 bridgeFlags;
+    volatile u16 requestedLinkType;
+    volatile u8 playerSlot;
+    volatile u8 playerCount;
+    volatile u32 txWriteSequence;
+    volatile u32 txReadSequence;
+    volatile u32 rxWriteSequence;
+    volatile u32 rxReadSequence;
+    volatile u32 nextFrameSequence;
+    struct NetplayLinkTxPacket tx[NETPLAY_LINK_QUEUE_CAPACITY];
+    struct NetplayLinkRxPacket rx[NETPLAY_LINK_QUEUE_CAPACITY];
+};
+
 extern volatile struct NetplayMailbox gNetplayMailbox;
+extern volatile struct NetplayLinkMailbox gNetplayLinkMailbox;
 
 void Netplay_Init(void);
 void Netplay_Update(void);
+bool8 Netplay_LinkCanStart(void);
+bool8 Netplay_LinkBegin(u16 linkType);
+void Netplay_LinkEnd(void);
+bool8 Netplay_LinkGetSession(u8 *localId, u8 *playerCount);
+bool8 Netplay_LinkPushFrame(const u16 *words);
+bool8 Netplay_LinkPopFrame(struct NetplayLinkRxPacket *frame);
+u32 Netplay_LinkGetTxPending(void);
+u32 Netplay_LinkGetRxPending(void);
 
 #endif // GUARD_NETPLAY_H
