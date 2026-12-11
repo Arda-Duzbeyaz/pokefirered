@@ -21,11 +21,13 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.swordfish.libretrodroid.session.LibretroDroidSession
 import com.swordfish.libretrodroid.session.SessionConfig
 import java.io.File
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -34,6 +36,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+private const val FIRERED_SAVE_SIZE = 128 * 1024
 
 class SampleActivity : AppCompatActivity() {
     private val session = LibretroDroidSession
@@ -70,20 +74,42 @@ class SampleActivity : AppCompatActivity() {
         }
     }
 
+    private val savePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val rom = game
+        if (uri != null && rom != null && !swapping) {
+            AlertDialog.Builder(this)
+                .setTitle("Import FireRed save?")
+                .setMessage("FireRed will restart. The app keeps a backup of your current save before importing.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Import") { _, _ -> importSave(rom, uri) }
+                .show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         System.loadLibrary("libretrodroid")
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val toolbar = LinearLayout(this)
-        toolbar.addView(button("Open ROM") { picker.launch(arrayOf("*/*")) })
+        toolbar.addView(button("Open ROM") { if (!swapping) picker.launch(arrayOf("*/*")) })
         toolbar.addView(button("Multiplayer") { connectionMenu() })
-        toolbar.addView(button("Save") { lifecycleScope.launch { if (persistSave()) notify("In-game save copied to storage") } })
+        toolbar.addView(button("Save") {
+            if (!swapping) lifecycleScope.launch { if (persistSave()) notify("In-game save copied to storage") }
+        })
         status = TextView(this).apply { text = "Open a FireRed multiplayer ROM" }
+        val saveRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(button("Import Save") {
+                if (game == null) notify("Open the patched FireRed ROM first")
+                else if (!swapping) savePicker.launch(arrayOf("*/*"))
+            })
+        }
         screen = FrameLayout(this)
         surface = SurfaceView(this).apply { keepScreenOn = true }
         screen.addView(surface, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         root.addView(toolbar)
-        root.addView(status)
+        root.addView(saveRow)
         root.addView(screen, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(controlRow("↑" to KeyEvent.KEYCODE_DPAD_UP, "A" to KeyEvent.KEYCODE_BUTTON_A,
                                 "B" to KeyEvent.KEYCODE_BUTTON_B))
@@ -165,7 +191,7 @@ class SampleActivity : AppCompatActivity() {
         )
         game = rom
         session.attach(surface)
-        session.start()
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) session.start()
     }
 
     private fun closeGame() {
@@ -177,25 +203,77 @@ class SampleActivity : AppCompatActivity() {
 
     private fun saveFile(rom: File) = AtomicFile(File(filesDir, rom.nameWithoutExtension + ".sav"))
 
+    private fun writeSave(file: AtomicFile, bytes: ByteArray) {
+        val stream = file.startWrite()
+        try {
+            stream.write(bytes)
+            file.finishWrite(stream)
+        } catch (error: Exception) {
+            file.failWrite(stream)
+            throw error
+        }
+    }
+
+    private fun importSave(rom: File, uri: Uri) {
+        if (swapping || game != rom) return
+        swapping = true
+        lifecycleScope.launch {
+            try {
+                val imported = withContext(Dispatchers.IO) { readImport(uri) }
+                saveLock.withLock {
+                    val current = if (coreFailed) null else session.serializeSRAM().takeIf { it.isNotEmpty() }
+                    withContext(Dispatchers.IO) {
+                        val file = saveFile(rom)
+                        val previous = current ?: file.baseFile.takeIf(File::isFile)?.let { file.readFully() }
+                        if (previous != null && !previous.contentEquals(imported)) {
+                            val backups = File(filesDir, "save-backups")
+                            check(backups.isDirectory || backups.mkdirs()) { "Could not create a save backup" }
+                            val backup = File.createTempFile(rom.nameWithoutExtension + "-", ".sav", backups)
+                            backup.writeBytes(previous)
+                        }
+                        writeSave(file, imported)
+                    }
+                    openGame(rom)
+                }
+                notify("Save imported. Choose Continue in FireRed.")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                AlertDialog.Builder(this@SampleActivity)
+                    .setTitle("Could not import save")
+                    .setMessage(error.message ?: "Choose a FireRed in-game save")
+                    .setPositiveButton("OK", null)
+                    .show()
+            } finally {
+                swapping = false
+            }
+        }
+    }
+
+    private fun readImport(uri: Uri): ByteArray {
+        val imported = ByteArray(FIRERED_SAVE_SIZE)
+        val invalidSize = "Choose a 128 KB FireRed .sav file"
+        checkNotNull(contentResolver.openInputStream(uri)) { "Could not read the save file" }.use { input ->
+            var written = 0
+            while (written < imported.size) {
+                val count = input.read(imported, written, imported.size - written)
+                require(count > 0) { invalidSize }
+                written += count
+            }
+            require(input.read() == -1) { invalidSize }
+        }
+        return imported
+    }
+
     private suspend fun persistSave(): Boolean = saveLock.withLock {
         val rom = game ?: return@withLock false
         if (coreFailed) return@withLock false
         try {
             val bytes = session.serializeSRAM()
             if (bytes.isEmpty() || rom != game) return@withLock false
-            withContext(Dispatchers.IO) {
-                val file = saveFile(rom)
-                val stream = file.startWrite()
-                try {
-                    stream.write(bytes)
-                    file.finishWrite(stream)
-                } catch (error: Exception) {
-                    file.failWrite(stream)
-                    throw error
-                }
-            }
+            withContext(Dispatchers.IO) { writeSave(saveFile(rom), bytes) }
             true
-        } catch (error: kotlinx.coroutines.CancellationException) {
+        } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             notify(error.message ?: "Could not save")

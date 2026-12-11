@@ -31,7 +31,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: FireRed-Link-Android
-          path: ${{ runner.temp }}/mobile/libretrodroid/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ runner.temp }}/mobile/libretrodroid/app/build/outputs/apk/standard/debug/app-standard-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FireRed-Link-Android-Preview
+          path: ${{ runner.temp }}/mobile/libretrodroid/app/build/outputs/apk/preview/debug/app-preview-debug.apk
           if-no-files-found: error
   emulator-smoke:
     needs: apk
@@ -42,6 +47,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: FireRed-Link-Android
+      - uses: actions/download-artifact@v4
+        with:
+          name: FireRed-Link-Android-Preview
       - name: Enable Android emulator hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -52,4 +60,4 @@ jobs:
           api-level: 34
           arch: x86_64
           disable-animations: true
-          script: adb install app-debug.apk && python3 mobile/tests/android_smoke.py
+          script: adb install app-standard-debug.apk && adb install app-preview-debug.apk && python3 mobile/tests/android_smoke.py

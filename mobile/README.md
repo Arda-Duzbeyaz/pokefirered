@@ -7,10 +7,11 @@ using its current bridge. No ROM or save data is included in either app.
 ## Android installation
 
 1. From the FireRed Link Android workflow on `multiplayer/android`, download
-   `FireRed-Link-Android` and extract `app-debug.apk`. Install it on an arm64 or
-   x86-64 Android device with OpenGL ES 3 and Android 6 or newer. The APK uses
-   the build's debug signing key, so a build signed by another key cannot
-   install over it.
+   `FireRed-Link-Android` and extract `app-standard-debug.apk`. Install it on an
+   arm64 or x86-64 Android device with OpenGL ES 3 and Android 6 or newer.
+   If Android reports a signing conflict with an earlier build, install
+   `app-preview-debug.apk` from `FireRed-Link-Android-Preview`. It runs alongside
+   the original app and uses its own ROM and save storage.
 2. Join the same Tailscale network as the server. Leave Tailscale connected
    while playing.
 3. Open FireRed Link, tap **Open ROM**, and import the patched GBA file from
@@ -24,6 +25,14 @@ using its current bridge. No ROM or save data is included in either app.
 FireRed Link copies the ROM into app-private storage. Use the in-game Save
 command first, then tap **Save** if you want to flush the cartridge save to
 storage immediately. The app also periodically flushes the cartridge save.
+
+To transfer progress, download your 128 KB FireRed `.sav` to your phone.
+Open the matching ROM in FireRed Link, tap **Import Save**, choose the file
+in Android's file picker, and tap **Import** to confirm. The game restarts
+and loads the cartridge save through **Continue**. If you already had
+progress in that copy of the app, it keeps a backup in the app's private
+`files/save-backups` folder.
+
 Disconnect in the multiplayer menu to keep playing offline. Backgrounding
 the app ends a live battle or trade. The bridge retries the world connection
 when gameplay resumes.

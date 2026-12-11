@@ -1,4 +1,4 @@
-"""Boot a generated GBA mailbox fixture in the APK and reach the real world server."""
+"""Exercise multiplayer and cartridge save import in the Android APK."""
 
 import re
 import socket
@@ -12,8 +12,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = "org.fireredlink.android"
+PACKAGE = "org.fireredlink.android.preview"
 ACTIVITY = PACKAGE + "/com.swordfish.libretrodroid.SampleActivity"
+SAVE_SIZE = 128 * 1024
 
 
 def adb(*arguments, data=None):
@@ -44,10 +45,13 @@ def wait_for_text(expected, timeout=30):
     while time.monotonic() < deadline:
         adb("shell", "uiautomator", "dump", "/sdcard/firered-smoke.xml")
         view = ET.fromstring(adb("exec-out", "cat", "/sdcard/firered-smoke.xml"))
-        seen = [node.get("text") for node in view.iter("node") if node.get("text")]
+        seen = []
         for node in view.iter("node"):
-            if node.get("text", "").casefold() == expected.casefold():
-                return node
+            for value in (node.get("text", ""), node.get("content-desc", "")):
+                if value:
+                    seen.append(value)
+                    if value.casefold() == expected.casefold():
+                        return node
     raise AssertionError(f"{expected!r} missing from Android screen: {seen}")
 
 
@@ -58,6 +62,28 @@ def tap(text):
 
 
 class AndroidSmoke(unittest.TestCase):
+    def setUp(self):
+        adb("shell", "pm", "clear", PACKAGE)
+        adb("shell", "run-as", PACKAGE, "mkdir", "-p", "files", "shared_prefs")
+        self.write_private("files/test.gba", mailbox_rom())
+
+    def write_private(self, path, data):
+        adb("shell", "-T", f"run-as {PACKAGE} tee {path} >/dev/null", data=data)
+
+    def read_private(self, path):
+        return adb("exec-out", "run-as", PACKAGE, "cat", path)
+
+    def start_app(self, port=None):
+        prefs = ET.Element("map")
+        ET.SubElement(prefs, "string", name="rom").text = "test.gba"
+        if port is not None:
+            ET.SubElement(prefs, "string", name="name").text = "SMOKE"
+            ET.SubElement(prefs, "string", name="host").text = "10.0.2.2"
+            ET.SubElement(prefs, "int", name="port", value=str(port))
+        self.write_private("shared_prefs/firered.xml", ET.tostring(prefs))
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+        wait_for_text("Offline")
+
     def test_embedded_core_and_world_connection(self):
         with tempfile.TemporaryDirectory() as tmp:
             with socket.socket() as listener:
@@ -74,15 +100,7 @@ class AndroidSmoke(unittest.TestCase):
                 server.wait(5)
 
     def exercise_app(self, port):
-        adb("shell", "run-as", PACKAGE, "mkdir", "-p", "files", "shared_prefs")
-        adb("shell", f"run-as {PACKAGE} tee files/test.gba >/dev/null", data=mailbox_rom())
-        prefs = ET.Element("map")
-        for key, value in (("rom", "test.gba"), ("name", "SMOKE"), ("host", "10.0.2.2")):
-            ET.SubElement(prefs, "string", name=key).text = value
-        ET.SubElement(prefs, "int", name="port", value=str(port))
-        adb("shell", f"run-as {PACKAGE} tee shared_prefs/firered.xml >/dev/null", data=ET.tostring(prefs))
-        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
-        wait_for_text("Offline")
+        self.start_app(port)
         tap("Multiplayer")
         wait_for_text("10.0.2.2")
         tap("Connect")
@@ -90,6 +108,47 @@ class AndroidSmoke(unittest.TestCase):
         tap("Multiplayer")
         tap("Disconnect")
         wait_for_text("Offline")
+
+    def test_import_cartridge_save_and_keep_backup(self):
+        old_save = bytes(range(256)) * (SAVE_SIZE // 256)
+        self.write_private("files/test.sav", old_save)
+        self.start_app()
+        imported = old_save[::-1]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in (("firered-short.sav", b"too short"), ("firered-windows.sav", imported)):
+                source = Path(tmp) / name
+                source.write_bytes(data)
+                adb("push", str(source), f"/sdcard/Download/{name}")
+
+        tap("Import Save")
+        tap("Show roots")
+        tap("Downloads")
+        tap("firered-short.sav")
+        tap("Import")
+        wait_for_text("Choose a 128 KB FireRed .sav file")
+        tap("OK")
+        self.assertTrue(self.read_private("files/test.sav") == old_save, "Invalid file changed the save")
+
+        tap("Import Save")
+        tap("firered-windows.sav")
+        tap("Import")
+        self.wait_for_saved_bytes(imported)
+        backups = adb("shell", "run-as", PACKAGE, "ls", "files/save-backups").decode().splitlines()
+        self.assertEqual(len(backups), 1)
+        self.assertTrue(self.read_private(f"files/save-backups/{backups[0]}") == old_save)
+
+        # Verify that the new core loaded these bytes by forcing another flush.
+        self.write_private("files/test.sav", old_save)
+        tap("Save")
+        self.wait_for_saved_bytes(imported)
+
+    def wait_for_saved_bytes(self, expected):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if self.read_private("files/test.sav") == expected:
+                return
+            time.sleep(0.2)
+        self.fail("The running core did not persist the imported save")
 
 
 if __name__ == "__main__":
