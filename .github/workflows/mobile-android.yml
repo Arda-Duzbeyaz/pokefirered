@@ -33,3 +33,23 @@ jobs:
           name: FireRed-Link-Android
           path: ${{ runner.temp }}/mobile/libretrodroid/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+  emulator-smoke:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: FireRed-Link-Android
+      - name: Enable Android emulator hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: adb install app-debug.apk && python3 mobile/tests/android_smoke.py
