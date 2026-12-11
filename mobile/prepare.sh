@@ -27,7 +27,9 @@ install_bridge() {
     cp "$out/sha/LICENSE" "$1/LICENSE-PicoSHA2"
 }
 submodules() {
-    git -C "$1" -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --recursive --depth 1
+    git -C "$1" -c 'url.https://github.com/.insteadOf=git@github.com:' \
+        -c 'url.https://github.com/pnggroup/libpng.git.insteadOf=git://git.code.sf.net/p/libpng/code' \
+        submodule update --init --recursive --depth 1 --jobs 4
 }
 
 case "$platform" in
