@@ -206,3 +206,27 @@ index a57de3e..33b0425 100644
 +    firered_status(status, sizeof(status));
 +    return env->NewStringUTF(status);
 +}
+diff --git a/libretrodroid/src/main/cpp/rumble.h b/libretrodroid/src/main/cpp/rumble.h
+index 354ec2f..0192dbd 100644
+--- a/libretrodroid/src/main/cpp/rumble.h
++++ b/libretrodroid/src/main/cpp/rumble.h
+@@ -19,6 +19,7 @@
+ #define LIBRETRODROID_RUMBLE_H
+ 
+ #include <array>
++#include <functional>
+ 
+ #include "rumblestate.h"
+ 
+diff --git a/libretrodroid/src/main/cpp/utils/javautils.h b/libretrodroid/src/main/cpp/utils/javautils.h
+index 3ff492a..a4609ae 100644
+--- a/libretrodroid/src/main/cpp/utils/javautils.h
++++ b/libretrodroid/src/main/cpp/utils/javautils.h
+@@ -22,6 +22,7 @@
+ #include "string"
+ 
+ #include <jni.h>
++#include <functional>
+ #include "../environment.h"
+ #include "../shadermanager.h"
+ 

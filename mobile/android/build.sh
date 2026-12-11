@@ -19,6 +19,8 @@ for abi in arm64-v8a x86_64; do
         "$out/libretrodroid/app/src/main/jniLibs/$abi/libmgba_libretro_android.so"
 done
 install -Dm644 "$out/libretrodroid/LICENSE" "$out/libretrodroid/app/src/main/assets/licenses/LibretroDroid.txt"
+install -Dm644 "$out/libretrodroid/libretrodroid/src/main/cpp/oboe/LICENSE" \
+    "$out/libretrodroid/app/src/main/assets/licenses/Oboe.txt"
 install -Dm644 "$out/mgba/LICENSE" "$out/libretrodroid/app/src/main/assets/licenses/mGBA.txt"
 install -Dm644 "$out/json/LICENSE.MIT" "$out/libretrodroid/app/src/main/assets/licenses/nlohmann.txt"
 install -Dm644 "$out/sha/LICENSE" "$out/libretrodroid/app/src/main/assets/licenses/PicoSHA2.txt"
