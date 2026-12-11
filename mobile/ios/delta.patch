@@ -1,0 +1,183 @@
+diff --git a/Delta.xcodeproj/project.pbxproj b/Delta.xcodeproj/project.pbxproj
+index f9ada85..0a2e47b 100644
+--- a/Delta.xcodeproj/project.pbxproj
++++ b/Delta.xcodeproj/project.pbxproj
+@@ -3074,7 +3074,7 @@
+ 				ONLY_ACTIVE_ARCH = YES;
+ 				OTHER_CFLAGS = "-DGLES_SILENCE_DEPRECATION";
+ 				OTHER_SWIFT_FLAGS = "-Xfrontend -debug-time-function-bodies";
+-				PRODUCT_BUNDLE_IDENTIFIER = com.rileytestut.Delta;
++				PRODUCT_BUNDLE_IDENTIFIER = org.fireredlink.delta;
+ 				PRODUCT_NAME = Delta;
+ 				SDKROOT = iphoneos;
+ 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+@@ -3129,7 +3129,7 @@
+ 				MTL_ENABLE_DEBUG_INFO = NO;
+ 				OTHER_CFLAGS = "-DGLES_SILENCE_DEPRECATION";
+ 				OTHER_SWIFT_FLAGS = "-Xfrontend -debug-time-function-bodies";
+-				PRODUCT_BUNDLE_IDENTIFIER = com.rileytestut.Delta;
++				PRODUCT_BUNDLE_IDENTIFIER = org.fireredlink.delta;
+ 				PRODUCT_NAME = Delta;
+ 				SDKROOT = iphoneos;
+ 				SWIFT_COMPILATION_MODE = wholemodule;
+@@ -3146,7 +3146,7 @@
+ 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+ 				CLANG_ENABLE_MODULES = YES;
+ 				CLANG_MODULES_AUTOLINK = NO;
+-				CODE_SIGN_ENTITLEMENTS = Delta/Delta.entitlements;
++				CODE_SIGN_ENTITLEMENTS = "";
+ 				CODE_SIGN_IDENTITY = "iPhone Developer";
+ 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
+ 				CODE_SIGN_STYLE = Automatic;
+@@ -3196,7 +3196,7 @@
+ 					"\"AuthenticationServices\"",
+ 				);
+ 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" -DDEBUG";
+-				PRODUCT_BUNDLE_IDENTIFIER = com.rileytestut.Delta;
++				PRODUCT_BUNDLE_IDENTIFIER = org.fireredlink.delta;
+ 				PROVISIONING_PROFILE = "";
+ 				PROVISIONING_PROFILE_SPECIFIER = "";
+ 				STRIP_INSTALLED_PRODUCT = YES;
+@@ -3218,7 +3218,7 @@
+ 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+ 				CLANG_ENABLE_MODULES = YES;
+ 				CLANG_MODULES_AUTOLINK = NO;
+-				CODE_SIGN_ENTITLEMENTS = Delta/Delta.entitlements;
++				CODE_SIGN_ENTITLEMENTS = "";
+ 				CODE_SIGN_IDENTITY = "iPhone Developer";
+ 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
+ 				CODE_SIGN_STYLE = Automatic;
+@@ -3230,7 +3230,7 @@
+ 					"@executable_path/Frameworks",
+ 				);
+ 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" -DIMPACTOR";
+-				PRODUCT_BUNDLE_IDENTIFIER = com.rileytestut.Delta;
++				PRODUCT_BUNDLE_IDENTIFIER = org.fireredlink.delta;
+ 				PROVISIONING_PROFILE = "";
+ 				PROVISIONING_PROFILE_SPECIFIER = "";
+ 				STRIP_INSTALLED_PRODUCT = YES;
+diff --git a/Delta/Pause Menu/PauseViewController.swift b/Delta/Pause Menu/PauseViewController.swift
+index b069cd0..600c5bd 100644
+--- a/Delta/Pause Menu/PauseViewController.swift	
++++ b/Delta/Pause Menu/PauseViewController.swift	
+@@ -10,6 +10,7 @@ import UIKit
+ import SwiftUI
+
+ import DeltaCore
++import GBADeltaCore
+
+ class PauseViewController: UIViewController, PauseInfoProviding
+ {
+@@ -20,7 +21,7 @@ class PauseViewController: UIViewController, PauseInfoProviding
+     }
+     
+     var pauseItems: [MenuItem] {
+-        return [self.saveStateItem, self.loadStateItem, self.cheatCodesItem, self.fastForwardItem, self.sustainButtonsItem, self.screenshotItem, self.askLuItem, self.eventsItem, self.fullScreenItem].compactMap { $0 }
++        return [self.saveStateItem, self.loadStateItem, self.cheatCodesItem, self.fastForwardItem, self.sustainButtonsItem, self.screenshotItem, self.askLuItem, self.eventsItem, self.fullScreenItem, self.multiplayerItem].compactMap { $0 }
+     }
+     
+     var closeButtonTitle: String = NSLocalizedString("Main Menu", comment: "")
+@@ -47,6 +48,7 @@ class PauseViewController: UIViewController, PauseInfoProviding
+     var askLuItem: MenuItem?
+     var eventsItem: MenuItem?
+     var fullScreenItem: MenuItem?
++    var multiplayerItem: MenuItem?
+     
+     /// PauseInfoProviding
+     var pauseText: String?
+@@ -241,6 +243,52 @@ extension PauseViewController: UINavigationControllerDelegate
+
+ private extension PauseViewController
+ {
++    func showFireRedMultiplayer()
++    {
++        let defaults = UserDefaults.standard
++        let alert = UIAlertController(title: "FireRed Link", message: GBAEmulatorBridge.fireRedStatus(),
++                                      preferredStyle: .alert)
++        let fields = [
++            ("Tailscale IPv4", defaults.string(forKey: "FireRedHost") ?? "100.70.120.34"),
++            ("Port", defaults.string(forKey: "FireRedPort") ?? "8765"),
++            ("Trainer name", defaults.string(forKey: "FireRedTrainer") ?? ""),
++            ("Avatar 0 or 1", defaults.string(forKey: "FireRedAvatar") ?? "0")
++        ]
++        for (label, initial) in fields
++        {
++            alert.addTextField { field in
++                field.placeholder = label
++                field.text = initial
++                field.autocorrectionType = .no
++            }
++        }
++        alert.addAction(UIAlertAction(title: "Close", style: .cancel))
++        alert.addAction(UIAlertAction(title: "Disconnect", style: .destructive) { _ in
++            GBAEmulatorBridge.disconnectFireRed()
++        })
++        alert.addAction(UIAlertAction(title: "Connect", style: .default) { [weak alert, weak self] _ in
++            guard let inputs = alert?.textFields, inputs.count == 4 else { return }
++            let values = inputs.map { ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
++            guard let port = Int(values[1]), let avatar = Int(values[3]),
++                  GBAEmulatorBridge.configureFireRed(host: values[0], port: port, trainer: values[2], avatar: avatar)
++            else
++            {
++                let error = UIAlertController(title: "Check connection details",
++                                              message: "Enter an IPv4 address, port, 1–7 character trainer name and avatar.",
++                                              preferredStyle: .alert)
++                error.addAction(UIAlertAction(title: "OK", style: .default))
++                self?.present(error, animated: true)
++                return
++            }
++            for (key, value) in zip(["FireRedHost", "FireRedPort", "FireRedTrainer", "FireRedAvatar"], values)
++            {
++                defaults.set(value, forKey: key)
++            }
++            self?.dismiss()
++        })
++        self.present(alert, animated: true)
++    }
++
+     func updatePauseItems()
+     {
+         self.saveStateItem = nil
+@@ -250,8 +298,17 @@ private extension PauseViewController
+         self.fastForwardItem = nil
+         self.screenshotItem = nil
+         self.eventsItem = nil
++        self.multiplayerItem = nil
+         
+         guard let emulatorCore = self.emulatorCore else { return }
++
++        if emulatorCore.game.type == .gba
++        {
++            let image = UIImage(systemName: "person.2") ?? UIImage()
++            self.multiplayerItem = MenuItem(text: "Multiplayer", image: image, action: { [weak self] _ in
++                self?.showFireRedMultiplayer()
++            })
++        }
+         
+         self.saveStateItem = MenuItem(text: NSLocalizedString("Save State", comment: ""), image: #imageLiteral(resourceName: "SaveSaveState"), action: { [unowned self] item in
+             self.saveStatesViewControllerMode = .saving
+diff --git a/Delta/Supporting Files/Info.plist b/Delta/Supporting Files/Info.plist
+index f6672f6..9574ebd 100644
+--- a/Delta/Supporting Files/Info.plist	
++++ b/Delta/Supporting Files/Info.plist	
+@@ -210,7 +210,7 @@
+ 		<string>_altserver._tcp</string>
+ 	</array>
+ 	<key>NSLocalNetworkUsageDescription</key>
+-	<string>Delta uses the local network to communicate with AltServer, enable JIT, and connect to Epilogue Operator devices.</string>
++	<string>Delta uses the local network for AltServer, JIT, Epilogue Operator, and the FireRed world server.</string>
+ 	<key>NSMicrophoneUsageDescription</key>
+ 	<string>Delta uses your microphone to emulate the Nintendo DS microphone.</string>
+ 	<key>NSPhotoLibraryAddUsageDescription</key>
+diff --git a/Systems/build.sh b/Systems/build.sh
+index 00accbc..33291a8 100755
+--- a/Systems/build.sh
++++ b/Systems/build.sh
+@@ -19,6 +19,6 @@ esac
+
+ OUTPUT_DIR="$BUILD_DIR/Build/Products/$CONFIG_FOLDER"
+
+-xcodebuild -workspace Systems.xcworkspace -scheme $SCHEME -configuration ${CONFIGURATION} -destination "generic/platform=$PLATFORM" -derivedDataPath $BUILD_DIR BITCODE_GENERATION_MODE=bitcode
++xcodebuild -workspace Systems.xcworkspace -scheme $SCHEME -configuration ${CONFIGURATION} -destination "generic/platform=$PLATFORM" -derivedDataPath $BUILD_DIR CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+         
+ cp -Rf "$OUTPUT_DIR/Systems.framework" "${BUILT_PRODUCTS_DIR}/"

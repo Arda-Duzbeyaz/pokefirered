@@ -67,3 +67,34 @@ save import/reload, and at least one battle and trade between Windows and
 Android. The Linux host tests exercise the native bridge against the same
 Python server using synthetic EWRAM mailboxes. They do not substitute for
 a phone running the ROM.
+
+## iPhone installation
+
+The iPhone fork is reconstructed from the pinned AGPL-3.0 Delta source and
+its original VBA-M GBA core. It uses the same embedded bridge as Android.
+
+1. Download the unsigned IPA from the FireRed Link iOS workflow on
+   `multiplayer/ios`. Use an iPhone running iOS 17.4 or newer.
+2. Use AltStore Classic installed with AltServer. In **My Apps**, tap **+**,
+   then select the downloaded IPA. AltStore signs the IPA using your Apple
+   account. Keep AltStore's normal signing and refresh setup available.
+3. Join your server's Tailscale network. Import the matching patched GBA file
+   into Delta and launch it. Open the emulator pause menu and select
+   **Multiplayer**. Connect to **100.70.120.34:8765**, then resume the game.
+4. For offline play, select **Disconnect**. Delta keeps its usual in-game
+   cartridge saves. Loading a save-state ends a live link.
+
+The build disables the upstream signing entitlements for the sideloaded
+variant. The fork does not use the upstream Apple team or its CloudKit
+container. AltStore signing, iOS local-network permission behavior, launching
+the signed build, and mixed-device battle and trade all require an iPhone.
+Keep the ROM separate from the IPA.
+
+To build on a Mac with Xcode 26, Git LFS and `mogenerator` installed:
+
+```sh
+mobile/prepare.sh ios /tmp/firered-ios
+mobile/ios/build.sh /tmp/firered-ios
+```
+
+The unsigned output is `/tmp/firered-ios/FireRed-Link-unsigned.ipa`.

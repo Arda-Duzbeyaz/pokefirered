@@ -1,0 +1,27 @@
+name: FireRed Link iOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [multiplayer/ios]
+    paths: [mobile/**, .github/workflows/mobile-ios.yml]
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Delta build tools
+        run: |
+          git lfs install
+          command -v mogenerator || brew install mogenerator
+          xcodebuild -version
+      - name: Prepare pinned Delta and GBA core sources
+        run: mobile/prepare.sh ios "$RUNNER_TEMP/mobile"
+      - name: Build unsigned iOS application
+        run: mobile/ios/build.sh "$RUNNER_TEMP/mobile"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FireRed-Link-iOS-Unsigned
+          path: ${{ runner.temp }}/mobile/FireRed-Link-unsigned.ipa
+          if-no-files-found: error

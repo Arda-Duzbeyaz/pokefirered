@@ -14,6 +14,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = Path(os.environ["FIRERED_BRIDGE_SO"]).resolve()
+sys.path.insert(0, str(ROOT / "netplay"))
+from gdb_bridge import WorldConnection
 PRESENCE, LINK, DIRECT = 0x397E8, 0x39828, 0x39D50
 
 
@@ -130,6 +132,33 @@ class MobileBridgeTests(unittest.TestCase):
         self.assertTrue(self.blue.get(LINK + 12) & 8)
         self.red.put(LINK + 32, "<I", 1)
         self.until(lambda: self.red.get(LINK + 12) & 8)
+
+    def test_existing_desktop_client_can_start_and_exchange_battle_frames(self):
+        desktop = WorldConnection("127.0.0.1", self.port, "kanto", "LEAF", 0,
+                                  Path(self.temp.name) / "desktop.json")
+        desktop.connect((1, 0, 4, 1, 37, 10, 15, 1, 0))
+        self.addCleanup(desktop.close)
+        desktop._send({"type": "direct_invite", "target": json.loads(self.red.identity.read_text())["playerId"],
+                       "activity": "battle"})
+        self.until(lambda: self.red.get(DIRECT + 24) == 1)
+        token = self.red.get(DIRECT + 28)
+        self.red.command(3, token)
+        self.until(lambda: self.red.get(DIRECT + 24) == 2)
+        desktop.poll()
+        self.assertEqual(desktop.direct_event[:3], (2, token, 1))
+        desktop.request_link(0x2233, token)
+        self.red.join(1, 0x2233, token)
+        self.until(lambda: self.red.get(LINK + 12) & 4)
+        desktop.poll()
+        self.assertEqual(desktop.link_slot, 0)
+        self.assertEqual(self.red.get(LINK + 18, "<B"), 1)
+        desktop.send_link_frame(desktop.link_session_id, 1, [0x2222] + [0] * 7)
+        self.red.put(LINK + 40, "<H", 0xCAFE)
+        self.red.put(LINK + 20, "<I", 1)
+        self.until(lambda: self.red.get(LINK + 28) == 1)
+        desktop.poll()
+        self.assertEqual(desktop.link_frames[0]["commands"][1][0], 0xCAFE)
+        self.assertEqual(self.red.get(LINK + 296, "<H"), 0x2222)
 
     def test_stock_rom_memory_is_untouched(self):
         self.blue.put(PRESENCE, "<I", 0)

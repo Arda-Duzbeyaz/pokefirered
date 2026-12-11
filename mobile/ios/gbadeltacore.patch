@@ -1,0 +1,116 @@
+diff --git a/GBADeltaCore.xcodeproj/project.pbxproj b/GBADeltaCore.xcodeproj/project.pbxproj
+index b471834..d327ee5 100644
+--- a/GBADeltaCore.xcodeproj/project.pbxproj
++++ b/GBADeltaCore.xcodeproj/project.pbxproj
+@@ -1573,7 +1573,7 @@
+ 			buildSettings = {
+ 				ALWAYS_SEARCH_USER_PATHS = NO;
+ 				CLANG_ANALYZER_NONNULL = YES;
+-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++0x";
++				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
+ 				CLANG_CXX_LIBRARY = "libc++";
+ 				CLANG_ENABLE_MODULES = YES;
+ 				CLANG_ENABLE_OBJC_ARC = YES;
+@@ -1649,7 +1649,7 @@
+ 			buildSettings = {
+ 				ALWAYS_SEARCH_USER_PATHS = NO;
+ 				CLANG_ANALYZER_NONNULL = YES;
+-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++0x";
++				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
+ 				CLANG_CXX_LIBRARY = "libc++";
+ 				CLANG_ENABLE_MODULES = YES;
+ 				CLANG_ENABLE_OBJC_ARC = YES;
+diff --git a/GBADeltaCore/Bridge/GBAEmulatorBridge.h b/GBADeltaCore/Bridge/GBAEmulatorBridge.h
+index 36486d0..9f86bba 100644
+--- a/GBADeltaCore/Bridge/GBAEmulatorBridge.h
++++ b/GBADeltaCore/Bridge/GBAEmulatorBridge.h
+@@ -19,6 +19,12 @@ NS_ASSUME_NONNULL_BEGIN
+
+ @property (class, nonatomic, readonly) GBAEmulatorBridge *sharedBridge;
+
+++ (BOOL)configureFireRedHost:(NSString *)host port:(NSInteger)port
++                   trainer:(NSString *)name avatar:(NSInteger)avatar
++    NS_SWIFT_NAME(configureFireRed(host:port:trainer:avatar:));
+++ (void)disconnectFireRed NS_SWIFT_NAME(disconnectFireRed());
+++ (NSString *)fireRedStatus NS_SWIFT_NAME(fireRedStatus());
++
+ // When non-nil, Delta looks here for patches with same name as ROM.
+ @property (nonatomic, copy, nullable) NSURL *patchesDirectoryURL;
+
+diff --git a/GBADeltaCore/Bridge/GBAEmulatorBridge.mm b/GBADeltaCore/Bridge/GBAEmulatorBridge.mm
+index 6b2047a..f6f8571 100644
+--- a/GBADeltaCore/Bridge/GBAEmulatorBridge.mm
++++ b/GBADeltaCore/Bridge/GBAEmulatorBridge.mm
+@@ -6,6 +6,8 @@
+ //  Copyright © 2016 Riley Testut. All rights reserved.
+ //
+
++#include "FireRed/bridge.cpp"
++
+ #import "GBAEmulatorBridge.h"
+ #import "GBASoundDriver.h"
+
+@@ -167,12 +169,14 @@ int  RGB_LOW_BITS_MASK;
+     CPUInit(0, false);
+     
+     GBASystem.emuReset();
++    firered_reset(workRAM, 0x40000);
+     
+     emulating = 1;
+ }
+
+ - (void)stop
+ {
++    firered_suspend();
+     GBASystem.emuCleanUp();
+     soundShutdown();
+     
+@@ -183,6 +187,7 @@ int  RGB_LOW_BITS_MASK;
+
+ - (void)pause
+ {
++    firered_suspend();
+     emulating = 0;
+     
+     [self deactivateGyroscope];
+@@ -201,6 +206,32 @@ int  RGB_LOW_BITS_MASK;
+     {
+         GBASystem.emuMain(GBASystem.emuCount);
+     }
++    firered_frame(workRAM, 0x40000);
++}
++
+++ (BOOL)configureFireRedHost:(NSString *)host port:(NSInteger)port
++                   trainer:(NSString *)name avatar:(NSInteger)avatar
++{
++    if (port < 1 || port > 65535 || avatar < 0 || avatar > 1) return NO;
++    NSFileManager *files = NSFileManager.defaultManager;
++    NSURL *support = [files URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
++                          appropriateForURL:nil create:YES error:NULL];
++    if (!support) return NO;
++    NSURL *identity = [support URLByAppendingPathComponent:@"FireRedLinkIdentity.json"];
++    return firered_configure(host.UTF8String, (unsigned)port, name.UTF8String,
++                             (unsigned)avatar, identity.fileSystemRepresentation) != 0;
++}
++
+++ (void)disconnectFireRed
++{
++    firered_disconnect();
++}
++
+++ (NSString *)fireRedStatus
++{
++    char status[160];
++    firered_status(status, sizeof(status));
++    return [NSString stringWithUTF8String:status] ?: @"Unknown";
+ }
+
+ - (nullable NSData *)readMemoryAtAddress:(NSInteger)address size:(NSInteger)size
+@@ -397,6 +428,7 @@ int  RGB_LOW_BITS_MASK;
+ - (void)loadSaveStateFromURL:(NSURL *)URL
+ {
+     GBASystem.emuReadState(URL.fileSystemRepresentation);
++    firered_reset(workRAM, 0x40000);
+ }
+
+ #pragma mark - Cheats -
