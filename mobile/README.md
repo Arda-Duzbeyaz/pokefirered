@@ -26,7 +26,10 @@ FireRed Link copies the ROM into app-private storage. Use the in-game Save
 command first, then tap **Save** if you want to flush the cartridge save to
 storage immediately. The app also periodically flushes the cartridge save.
 
-To transfer progress, download your 128 KB FireRed `.sav` to your phone.
+To transfer progress, download your in-game FireRed `.sav` to your phone.
+The raw save is 131,072 bytes (128 KiB), which some apps display as 131 KB.
+The importer also accepts a FireRed save followed by a 16-byte emulator clock
+footer or blank padding, up to 1 MiB.
 Open the matching ROM in FireRed Link, tap **Import Save**, choose the file
 in Android's file picker, and tap **Import** to confirm. The game restarts
 and loads the cartridge save through **Continue**. If you already had

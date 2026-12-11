@@ -38,6 +38,13 @@ def mailbox_rom():
                      0x020397E8, 0, len(data) // 4)
     return bytes(rom + data).ljust(4096, b"\0")
 
+def cartridge_save(seed):
+    save = bytearray(bytes([seed]) * SAVE_SIZE)
+    for sector in range(14):
+        offset = (14 + sector + 1) * 4096 - 12
+        struct.pack_into("<HHII", save, offset, (sector + 9) % 14, 0, 0x08012025, 7)
+    return bytes(save)
+
 
 def wait_for_text(expected, timeout=30):
     deadline = time.monotonic() + timeout
@@ -113,9 +120,15 @@ class AndroidSmoke(unittest.TestCase):
         old_save = bytes(range(256)) * (SAVE_SIZE // 256)
         self.write_private("files/test.sav", old_save)
         self.start_app()
-        imported = old_save[::-1]
+        imported = cartridge_save(1)
+        padded = cartridge_save(2)
         with tempfile.TemporaryDirectory() as tmp:
-            for name, data in (("firered-short.sav", b"too short"), ("firered-windows.sav", imported)):
+            for name, data in (
+                ("firered-short.sav", b"too short"),
+                ("firered-clock.sav", imported + bytes(range(16))),
+                ("firered-padded.sav", padded + bytes(SAVE_SIZE)),
+                ("firered-unknown.sav", imported + b"unrecognised data after the save"),
+            ):
                 source = Path(tmp) / name
                 source.write_bytes(data)
                 adb("push", str(source), f"/sdcard/Download/{name}")
@@ -125,12 +138,12 @@ class AndroidSmoke(unittest.TestCase):
         tap("Downloads")
         tap("firered-short.sav")
         tap("Import")
-        wait_for_text("Choose a 128 KB FireRed .sav file")
+        wait_for_text("Could not import save")
         tap("OK")
         self.assertTrue(self.read_private("files/test.sav") == old_save, "Invalid file changed the save")
 
         tap("Import Save")
-        tap("firered-windows.sav")
+        tap("firered-clock.sav")
         tap("Import")
         self.wait_for_saved_bytes(imported)
         backups = adb("shell", "run-as", PACKAGE, "ls", "files/save-backups").decode().splitlines()
@@ -141,6 +154,18 @@ class AndroidSmoke(unittest.TestCase):
         self.write_private("files/test.sav", old_save)
         tap("Save")
         self.wait_for_saved_bytes(imported)
+
+        tap("Import Save")
+        tap("firered-padded.sav")
+        tap("Import")
+        self.wait_for_saved_bytes(padded)
+
+        tap("Import Save")
+        tap("firered-unknown.sav")
+        tap("Import")
+        wait_for_text("Could not import save")
+        tap("OK")
+        self.assertTrue(self.read_private("files/test.sav") == padded, "Unknown footer changed the save")
 
     def wait_for_saved_bytes(self, expected):
         deadline = time.monotonic() + 15

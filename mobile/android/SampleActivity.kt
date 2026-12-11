@@ -26,6 +26,8 @@ import androidx.lifecycle.lifecycleScope
 import com.swordfish.libretrodroid.session.LibretroDroidSession
 import com.swordfish.libretrodroid.session.SessionConfig
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +40,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val FIRERED_SAVE_SIZE = 128 * 1024
+private const val MAX_SAVE_INPUT_SIZE = 1024 * 1024
+private const val GBA_CLOCK_FOOTER_SIZE = 16
+private const val SAVE_SECTOR_SIZE = 4096
+private const val SAVE_SECTORS_PER_SLOT = 14
+private const val SAVE_SECTOR_SIGNATURE = 0x08012025
 
 class SampleActivity : AppCompatActivity() {
     private val session = LibretroDroidSession
@@ -252,17 +259,56 @@ class SampleActivity : AppCompatActivity() {
 
     private fun readImport(uri: Uri): ByteArray {
         val imported = ByteArray(FIRERED_SAVE_SIZE)
-        val invalidSize = "Choose a 128 KB FireRed .sav file"
+        val unsupported = "Choose an in-game FireRed save. If this came from a save state, load it on your computer and save in FireRed first."
         checkNotNull(contentResolver.openInputStream(uri)) { "Could not read the save file" }.use { input ->
             var written = 0
             while (written < imported.size) {
                 val count = input.read(imported, written, imported.size - written)
-                require(count > 0) { invalidSize }
+                require(count > 0) { unsupported }
                 written += count
             }
-            require(input.read() == -1) { invalidSize }
+            val tail = ByteArray(8192)
+            var tailSize = 0
+            var allZero = true
+            var allErased = true
+            while (true) {
+                val count = input.read(tail)
+                if (count == -1) break
+                require(count > 0) { "Could not finish reading the save file" }
+                tailSize += count
+                require(FIRERED_SAVE_SIZE + tailSize <= MAX_SAVE_INPUT_SIZE) { unsupported }
+                for (index in 0 until count) {
+                    allZero = allZero && tail[index] == 0.toByte()
+                    allErased = allErased && tail[index] == (-1).toByte()
+                }
+            }
+            if (tailSize != 0) {
+                require((tailSize == GBA_CLOCK_FOOTER_SIZE || allZero || allErased) &&
+                    hasCompleteSaveSlot(imported)) { unsupported }
+            }
         }
         return imported
+    }
+
+    private fun hasCompleteSaveSlot(bytes: ByteArray): Boolean {
+        val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        return (0..1).any { slot ->
+            var sections = 0
+            var saveCounter = 0
+            for (sector in 0 until SAVE_SECTORS_PER_SLOT) {
+                val footer = (slot * SAVE_SECTORS_PER_SLOT + sector + 1) * SAVE_SECTOR_SIZE - 12
+                val section = data.getShort(footer).toInt()
+                val counter = data.getInt(footer + 8)
+                if (section !in 0 until SAVE_SECTORS_PER_SLOT ||
+                    data.getInt(footer + 4) != SAVE_SECTOR_SIGNATURE ||
+                    (counter and 1) != slot || (sector != 0 && counter != saveCounter)) {
+                    return@any false
+                }
+                saveCounter = counter
+                sections = sections or (1 shl section)
+            }
+            sections == (1 shl SAVE_SECTORS_PER_SLOT) - 1
+        }
     }
 
     private suspend fun persistSave(): Boolean = saveLock.withLock {
