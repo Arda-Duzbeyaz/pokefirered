@@ -1,0 +1,208 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index f6b6e6b..8a05eca 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -2,10 +2,13 @@ apply plugin: 'com.android.application'
+ apply plugin: 'kotlin-android'
+
+ android {
++    ndkVersion "27.2.12479018"
++    packagingOptions { jniLibs { useLegacyPackaging = true } }
+     compileSdkVersion 34
+     defaultConfig {
+-        applicationId 'com.android.gl2jni'
+-        minSdkVersion 21
++        applicationId 'org.fireredlink.android'
++        ndk { abiFilters 'arm64-v8a', 'x86_64' }
++        minSdkVersion 23
+         targetSdkVersion 33
+     }
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index a7ac1bd..2e7885c 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -3,16 +3,15 @@
+           package="com.android.libretrodroid">
+   <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+
+-  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+-  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+-  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
++  <uses-permission android:name="android.permission.INTERNET"/>
+
+   <application
+       android:allowBackup="false"
+       android:fullBackupContent="false"
+       android:icon="@mipmap/ic_launcher"
+       android:isGame="true"
+-      android:label="@string/activity_title">
++      android:label="FireRed Link"
++      android:extractNativeLibs="true">
+     <activity
+         android:name="com.swordfish.libretrodroid.SampleActivity"
+         android:theme="@style/Theme.AppCompat.NoActionBar"
+diff --git a/libretrodroid/build.gradle b/libretrodroid/build.gradle
+index 9d7e715..ef4ba61 100644
+--- a/libretrodroid/build.gradle
++++ b/libretrodroid/build.gradle
+@@ -5,6 +5,7 @@ apply plugin: 'maven-publish'
+ group='com.github.Swordfish90'
+
+ android {
++    ndkVersion "27.2.12479018"
+     namespace = "com.swordfish.libretrodroid"
+     compileSdkVersion 34
+     buildToolsVersion "34.0.0"
+diff --git a/libretrodroid/src/main/cpp/CMakeLists.txt b/libretrodroid/src/main/cpp/CMakeLists.txt
+index c880865..68c646a 100644
+--- a/libretrodroid/src/main/cpp/CMakeLists.txt
++++ b/libretrodroid/src/main/cpp/CMakeLists.txt
+@@ -22,6 +22,7 @@ set (LIBRETRO_COMMON
+ )
+
+ add_library(libretrodroid SHARED
++        firered/bridge.cpp
+         libretrodroidjni.h
+         libretrodroidjni.cpp
+         libretrodroid.h
+@@ -93,6 +94,7 @@ add_library(libretrodroid SHARED
+ )
+
+ # Support 16k pages for Android 15
++target_include_directories(libretrodroid PRIVATE firered)
+ target_link_options(libretrodroid PRIVATE "-Wl,-z,max-page-size=16384")
+
+ # add lib dependencies
+diff --git a/libretrodroid/src/main/cpp/environment.cpp b/libretrodroid/src/main/cpp/environment.cpp
+index c904491..fb9cad6 100644
+--- a/libretrodroid/src/main/cpp/environment.cpp
++++ b/libretrodroid/src/main/cpp/environment.cpp
+@@ -43,6 +43,7 @@ void Environment::initialize(
+ }
+
+ void Environment::deinitialize() {
++    gbaWorkRam = nullptr;
+     callback_get_current_framebuffer = nullptr;
+     hw_context_reset = nullptr;
+     hw_context_destroy = nullptr;
+@@ -227,6 +228,20 @@ bool Environment::callback_environment(unsigned cmd, void *data) {
+
+ bool Environment::handle_callback_environment(unsigned cmd, void *data) {
+     switch (cmd) {
++        case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: {
++            gbaWorkRam = nullptr;
++            if (!data) return false;
++            const auto *map = static_cast<const retro_memory_map *>(data);
++            for (unsigned i = 0; i < map->num_descriptors; ++i) {
++                const auto &entry = map->descriptors[i];
++                if (entry.start == 0x02000000 && entry.ptr && entry.len == 0x40000 &&
++                    !(entry.flags & RETRO_MEMDESC_CONST)) {
++                    gbaWorkRam = static_cast<uint8_t *>(entry.ptr) + entry.offset;
++                    break;
++                }
++            }
++            return gbaWorkRam != nullptr;
++        }
+         case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+             *((bool*) data) = true;
+             return true;
+diff --git a/libretrodroid/src/main/cpp/environment.h b/libretrodroid/src/main/cpp/environment.h
+index bac343d..9ab20e7 100644
+--- a/libretrodroid/src/main/cpp/environment.h
++++ b/libretrodroid/src/main/cpp/environment.h
+@@ -86,6 +86,7 @@ public:
+
+     struct retro_disk_control_callback* getRetroDiskControlCallback() const;
+
++    uint8_t *gbaWorkRam = nullptr;
+     int getPixelFormat() const;
+     bool isUseHwAcceleration() const;
+     bool isUseSharedContext() const;
+diff --git a/libretrodroid/src/main/cpp/libretrodroid.cpp b/libretrodroid/src/main/cpp/libretrodroid.cpp
+index 3dd77c1..0e59c1b 100644
+--- a/libretrodroid/src/main/cpp/libretrodroid.cpp
++++ b/libretrodroid/src/main/cpp/libretrodroid.cpp
+@@ -25,6 +25,7 @@
+ #include <unordered_set>
+
+ #include "libretrodroid.h"
++#include "firered/bridge.h"
+ #include "utils/libretrodroidexception.h"
+ #include "log.h"
+ #include "core.h"
+@@ -135,7 +136,9 @@ void LibretroDroid::setControllerType(unsigned int port, unsigned int type) {
+ }
+
+ bool LibretroDroid::unserializeState(int8_t *data, size_t size) {
+-    return core->retro_unserialize(data, size);
++    if (!core->retro_unserialize(data, size)) return false;
++    firered_reset(Environment::getInstance().gbaWorkRam, 0x40000);
++    return true;
+ }
+
+ bool LibretroDroid::unserializeSRAM(int8_t* data, size_t size) {
+@@ -410,6 +413,7 @@ void LibretroDroid::onContextDestroyed() {
+ }
+
+ void LibretroDroid::destroy() {
++    firered_suspend();
+     LOGD("Performing libretrodroid destroy");
+
+     if (audio) audio->stop();
+@@ -483,6 +487,7 @@ bool LibretroDroid::step() {
+     if (sharedContext) sharedContext->bindCore();
+     for (size_t i = 0; i < frames * frameSpeed; i++) {
+         core->retro_run();
++        firered_frame(Environment::getInstance().gbaWorkRam, 0x40000);
+     }
+     if (sharedContext) sharedContext->bindFrontend();
+
+@@ -594,6 +599,7 @@ uintptr_t LibretroDroid::handleGetCurrentFrameBuffer() {
+
+ void LibretroDroid::reset() {
+     core->retro_reset();
++    firered_reset(Environment::getInstance().gbaWorkRam, 0x40000);
+ }
+
+ std::vector<int8_t> LibretroDroid::serializeState() {
+diff --git a/libretrodroid/src/main/cpp/libretrodroidjni.cpp b/libretrodroid/src/main/cpp/libretrodroidjni.cpp
+index a57de3e..33b0425 100644
+--- a/libretrodroid/src/main/cpp/libretrodroidjni.cpp
++++ b/libretrodroid/src/main/cpp/libretrodroidjni.cpp
+@@ -602,3 +602,35 @@ JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_refreshAsp
+ }
+
+ }
++
++#include "firered/bridge.h"
++
++extern "C" JNIEXPORT jboolean JNICALL
++Java_com_swordfish_libretrodroid_SampleActivity_configureNetplay(
++        JNIEnv *env, jobject, jstring host, jint port, jstring name, jint gender, jstring path) {
++    const char *h = env->GetStringUTFChars(host, nullptr);
++    const char *n = env->GetStringUTFChars(name, nullptr);
++    const char *p = env->GetStringUTFChars(path, nullptr);
++    bool result = h && n && p && firered_configure(h, port, n, gender, p);
++    if (h) env->ReleaseStringUTFChars(host, h);
++    if (n) env->ReleaseStringUTFChars(name, n);
++    if (p) env->ReleaseStringUTFChars(path, p);
++    return result;
++}
++
++extern "C" JNIEXPORT void JNICALL
++Java_com_swordfish_libretrodroid_SampleActivity_disconnectNetplay(JNIEnv *, jobject) {
++    firered_disconnect();
++}
++
++extern "C" JNIEXPORT void JNICALL
++Java_com_swordfish_libretrodroid_SampleActivity_suspendNetplay(JNIEnv *, jobject) {
++    firered_suspend();
++}
++
++extern "C" JNIEXPORT jstring JNICALL
++Java_com_swordfish_libretrodroid_SampleActivity_netplayStatus(JNIEnv *env, jobject) {
++    char status[160];
++    firered_status(status, sizeof(status));
++    return env->NewStringUTF(status);
++}

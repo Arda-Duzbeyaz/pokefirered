@@ -1,0 +1,142 @@
+"""Exercise the compiled portable bridge against the existing Python server."""
+import ctypes as c
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+BRIDGE = Path(os.environ["FIRERED_BRIDGE_SO"]).resolve()
+PRESENCE, LINK, DIRECT = 0x397E8, 0x39828, 0x39D50
+
+
+class Core:
+    def __init__(self, directory, name, x):
+        library = Path(directory) / f"{name}.so"
+        shutil.copyfile(BRIDGE, library)
+        self.bridge = c.CDLL(str(library))
+        self.ram = (c.c_ubyte * 0x40000)()
+        self.name = name
+        self.identity = Path(directory) / f"{name}.json"
+        self.put(PRESENCE, "<IHHII8BI", 0x4B4E544F, 4, 64, 2, 0, 1, 0, 4, 1, 37, x, 15, 1, 0)
+        self.put(LINK, "<IHH", 0x4B4C4E54, 6, 1320)
+        self.put(DIRECT, "<I", 0x444C4E54)
+
+    def start(self, port):
+        assert self.bridge.firered_configure(b"127.0.0.1", port, self.name.encode(), 0, os.fsencode(self.identity))
+
+    def put(self, address, fmt, *values):
+        struct.pack_into(fmt, self.ram, address, *values)
+
+    def get(self, address, fmt="<I"):
+        return struct.unpack_from(fmt, self.ram, address)[0]
+
+    def frame(self):
+        self.bridge.firered_frame(self.ram, len(self.ram))
+
+    def status(self):
+        status = c.create_string_buffer(160)
+        self.bridge.firered_status(status, len(status))
+        return status.value.decode()
+
+    def command(self, action, token):
+        self.put(DIRECT + 4, "<III", self.get(DIRECT + 4) + 1, action, token)
+
+    def join(self, generation, activity, token=0):
+        self.put(DIRECT + 16, "<I", token)
+        self.put(LINK + 8, "<IIHBBIIIII", 1, 0, activity, 255, 0, 0, 0, 0, 0, generation)
+
+    def leave(self):
+        self.put(LINK + 8, "<I", 0)
+
+
+class MobileBridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            self.port = listener.getsockname()[1]
+        self.server = subprocess.Popen(
+            [sys.executable, str(ROOT / "netplay/server.py"), "--port", str(self.port),
+             "--db", str(Path(self.temp.name) / "world.db")],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(self.stopServer)
+        self.red = Core(self.temp.name, "RED", 11)
+        self.blue = Core(self.temp.name, "BLUE", 12)
+        for core in (self.red, self.blue):
+            core.start(self.port)
+            self.addCleanup(core.bridge.firered_disconnect)
+        self.until(lambda: all(core.status() == "Connected" for core in (self.red, self.blue)))
+
+    def stopServer(self):
+        self.server.terminate()
+        self.server.wait(5)
+
+    def until(self, predicate, timeout=6):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            for core in (self.red, self.blue):
+                core.frame()
+            if predicate():
+                return
+            time.sleep(.009)
+        self.fail((self.red.status(), self.blue.status()))
+
+    def test_presence_and_identity_resume(self):
+        self.until(lambda: self.red.get(PRESENCE + 28, "<B") and self.blue.get(PRESENCE + 28, "<B"))
+        original = json.loads(self.blue.identity.read_text())["playerId"]
+        self.blue.put(PRESENCE + 21, "<B", 13)
+        self.until(lambda: self.red.get(PRESENCE + 33, "<B") == 13)
+        self.blue.bridge.firered_suspend()
+        self.until(lambda: self.red.get(PRESENCE + 28, "<B") == 0)
+        self.until(lambda: self.red.get(PRESENCE + 28, "<B") == 1)
+        self.assertEqual(json.loads(self.blue.identity.read_text())["playerId"], original)
+
+    def test_direct_trade_first_phase_then_native_handoffs_and_cable_reset(self):
+        self.until(lambda: self.red.get(PRESENCE + 36) != 0)
+        self.red.command(2, self.red.get(PRESENCE + 36))
+        self.until(lambda: self.blue.get(DIRECT + 24) == 1)
+        token = self.blue.get(DIRECT + 28)
+        self.blue.command(3, token)
+        self.until(lambda: self.red.get(DIRECT + 24) == 2 and self.blue.get(DIRECT + 24) == 2)
+        for core in (self.red, self.blue):
+            core.join(1, 0x1133, token)
+        self.until(lambda: all(core.get(LINK + 12) & 4 for core in (self.red, self.blue)))
+        self.assertEqual(self.red.get(LINK + 18, "<B"), 0)
+        for gen, link_type in ((2, 0x1122), (3, 0x1144)):
+            for core in (self.red, self.blue):
+                core.leave()
+            self.until(lambda: all((core.get(LINK + 12) & 4) == 0 for core in (self.red, self.blue)))
+            for core in (self.red, self.blue):
+                core.join(gen, link_type)
+            self.until(lambda: all(core.get(LINK + 12) & 4 for core in (self.red, self.blue)))
+        for core, cmd in ((self.red, 0x2222), (self.blue, 0xCAFE)):
+            core.put(LINK + 40, "<H", cmd)
+            core.put(LINK + 20, "<I", 1)
+        self.until(lambda: all(core.get(LINK + 28) == 1 for core in (self.red, self.blue)))
+        for core in (self.red, self.blue):
+            self.assertEqual(core.get(LINK + 296, "<H"), 0x2222)
+            self.assertEqual(core.get(LINK + 312, "<H"), 0xCAFE)
+        self.blue.bridge.firered_reset(self.blue.ram, len(self.blue.ram))
+        self.assertTrue(self.blue.get(LINK + 12) & 8)
+        self.red.put(LINK + 32, "<I", 1)
+        self.until(lambda: self.red.get(LINK + 12) & 8)
+
+    def test_stock_rom_memory_is_untouched(self):
+        self.blue.put(PRESENCE, "<I", 0)
+        before = bytes(self.blue.ram)
+        self.blue.frame()
+        self.assertEqual(bytes(self.blue.ram), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

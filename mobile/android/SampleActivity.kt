@@ -1,0 +1,280 @@
+/*
+ * Based on LibretroDroid's sample application.
+ * Copyright (C) 2022 Filippo Scognamiglio
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+package com.swordfish.libretrodroid
+
+import android.net.Uri
+import android.os.Bundle
+import android.util.AtomicFile
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.SurfaceView
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.swordfish.libretrodroid.session.LibretroDroidSession
+import com.swordfish.libretrodroid.session.SessionConfig
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+class SampleActivity : AppCompatActivity() {
+    private val session = LibretroDroidSession
+    private val settings by lazy { getSharedPreferences("firered", MODE_PRIVATE) }
+    private val saveLock = Mutex()
+    private lateinit var surface: SurfaceView
+    private lateinit var screen: FrameLayout
+    private lateinit var status: TextView
+    private var game: File? = null
+    private var autoSave: Job? = null
+    private var swapping = false
+    private var coreFailed = false
+
+    private external fun configureNetplay(host: String, port: Int, name: String, gender: Int, path: String): Boolean
+    private external fun disconnectNetplay()
+    private external fun suspendNetplay()
+    private external fun netplayStatus(): String
+
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !swapping) lifecycleScope.launch {
+            swapping = true
+            try {
+                val rom = withContext(Dispatchers.IO) { importRom(uri) }
+                if (rom != game) {
+                    if (!coreFailed) persistSave()
+                    openGame(rom)
+                }
+                settings.edit().putString("rom", rom.name).apply()
+            } catch (error: Exception) {
+                notify(error.message ?: "Could not load ROM")
+            } finally {
+                swapping = false
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        System.loadLibrary("libretrodroid")
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val toolbar = LinearLayout(this)
+        toolbar.addView(button("Open ROM") { picker.launch(arrayOf("*/*")) })
+        toolbar.addView(button("Multiplayer") { connectionMenu() })
+        toolbar.addView(button("Save") { lifecycleScope.launch { if (persistSave()) notify("In-game save copied to storage") } })
+        status = TextView(this).apply { text = "Open a FireRed multiplayer ROM" }
+        screen = FrameLayout(this)
+        surface = SurfaceView(this).apply { keepScreenOn = true }
+        screen.addView(surface, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        root.addView(toolbar)
+        root.addView(status)
+        root.addView(screen, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(controlRow("↑" to KeyEvent.KEYCODE_DPAD_UP, "A" to KeyEvent.KEYCODE_BUTTON_A,
+                                "B" to KeyEvent.KEYCODE_BUTTON_B))
+        root.addView(controlRow("←" to KeyEvent.KEYCODE_DPAD_LEFT, "↓" to KeyEvent.KEYCODE_DPAD_DOWN,
+                                "→" to KeyEvent.KEYCODE_DPAD_RIGHT))
+        root.addView(controlRow("L" to KeyEvent.KEYCODE_BUTTON_L1, "Select" to KeyEvent.KEYCODE_BUTTON_SELECT,
+                                "Start" to KeyEvent.KEYCODE_BUTTON_START, "R" to KeyEvent.KEYCODE_BUTTON_R1))
+        setContentView(root)
+        lifecycleScope.launch {
+            session.errors.collect {
+                coreFailed = true
+                notify(it.message ?: "Emulator failed")
+            }
+        }
+        settings.getString("rom", null)?.let { filename ->
+            File(filesDir, filename).takeIf(File::isFile)?.let(::openGame)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (game != null) session.start()
+        autoSave = lifecycleScope.launch {
+            var seconds = 0
+            while (true) {
+                status.text = if (game == null) "Open a FireRed multiplayer ROM" else netplayStatus()
+                if (++seconds % 5 == 0 && !swapping && !coreFailed) persistSave()
+                delay(1000)
+            }
+        }
+    }
+
+    override fun onPause() {
+        autoSave?.cancel()
+        if (game != null && !swapping && !coreFailed) lifecycleScope.launch { persistSave() }
+        if (game != null) session.stop()
+        suspendNetplay()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        closeGame()
+        disconnectNetplay()
+        super.onDestroy()
+    }
+
+    private fun button(label: String, action: () -> Unit) =
+        Button(this).apply { text = label; setOnClickListener { action() } }
+
+    private fun controlRow(vararg keys: Pair<String, Int>) = LinearLayout(this).apply {
+        gravity = Gravity.CENTER
+        for ((label, code) in keys) {
+            val key = Button(this@SampleActivity).apply { text = label }
+            key.setOnTouchListener { _, event ->
+                if (game != null) when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> session.sendKeyEvent(KeyEvent.ACTION_DOWN, code)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> session.sendKeyEvent(KeyEvent.ACTION_UP, code)
+                }
+                false
+            }
+            addView(key)
+        }
+    }
+
+    private fun openGame(rom: File) {
+        closeGame()
+        coreFailed = false
+        val sram = saveFile(rom).let { if (it.baseFile.exists()) it.readFully() else null }
+        session.create(
+            SessionConfig(
+                coreFilePath = File(applicationInfo.nativeLibraryDir, "libmgba_libretro_android.so").absolutePath,
+                game = SessionConfig.GameSource.Path(rom.absolutePath),
+                systemDirectory = filesDir.absolutePath,
+                savesDirectory = filesDir.absolutePath,
+                glesVersion = SessionConfig.GlesVersion.GLES_3,
+                refreshRate = windowManager.defaultDisplay.refreshRate
+            ),
+            initialSram = sram
+        )
+        game = rom
+        session.attach(surface)
+        session.start()
+    }
+
+    private fun closeGame() {
+        if (game == null) return
+        session.detach()
+        session.destroy()
+        game = null
+    }
+
+    private fun saveFile(rom: File) = AtomicFile(File(filesDir, rom.nameWithoutExtension + ".sav"))
+
+    private suspend fun persistSave(): Boolean = saveLock.withLock {
+        val rom = game ?: return@withLock false
+        if (coreFailed) return@withLock false
+        try {
+            val bytes = session.serializeSRAM()
+            if (bytes.isEmpty() || rom != game) return@withLock false
+            withContext(Dispatchers.IO) {
+                val file = saveFile(rom)
+                val stream = file.startWrite()
+                try {
+                    stream.write(bytes)
+                    file.finishWrite(stream)
+                } catch (error: Exception) {
+                    file.failWrite(stream)
+                    throw error
+                }
+            }
+            true
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            notify(error.message ?: "Could not save")
+            false
+        }
+    }
+
+    private fun importRom(uri: Uri): File {
+        val temp = File.createTempFile("rom-", ".tmp", filesDir)
+        try {
+            val hash = MessageDigest.getInstance("SHA-256")
+            checkNotNull(contentResolver.openInputStream(uri)) { "Could not read ROM" }.use { input ->
+                temp.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var size = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        size += count
+                        require(size <= 32 * 1024 * 1024) { "Select a GBA ROM up to 32 MB" }
+                        output.write(buffer, 0, count)
+                        hash.update(buffer, 0, count)
+                    }
+                    require(size >= 192) { "Select a GBA ROM" }
+                }
+            }
+            val digest = hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+            val rom = File(filesDir, "$digest.gba")
+            if (!rom.exists()) check(temp.renameTo(rom)) { "Could not store ROM" }
+            return rom
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun connectionMenu() {
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 0, 32, 0) }
+        fun field(label: String, initial: String) = EditText(this).apply {
+            hint = label
+            setSingleLine()
+            setText(initial)
+            form.addView(this)
+        }
+        val host = field("Tailscale IPv4", settings.getString("host", "100.70.120.34").orEmpty())
+        val port = field("Port", settings.getInt("port", 8765).toString())
+        val name = field("Trainer name", settings.getString("name", "").orEmpty())
+        val gender = field("Avatar 0 or 1", settings.getInt("gender", 0).toString())
+        form.addView(TextView(this).apply { text = netplayStatus() })
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Multiplayer").setView(form)
+            .setNegativeButton("Close", null)
+            .setNeutralButton("Disconnect") { _, _ -> disconnectNetplay() }
+            .setPositiveButton("Connect", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val endpoint = host.text.toString().trim()
+                val number = port.text.toString().toIntOrNull() ?: 0
+                val trainer = name.text.toString().trim()
+                val avatar = gender.text.toString().toIntOrNull() ?: -1
+                val identity = File(filesDir, "identity.json").absolutePath
+                if (!configureNetplay(endpoint, number, trainer, avatar, identity)) {
+                    notify("Enter a valid IPv4, port, 1–7 character trainer name and avatar")
+                } else {
+                    settings.edit().putString("host", endpoint).putInt("port", number)
+                        .putString("name", trainer).putInt("gender", avatar).apply()
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (game != null && event.source and android.view.InputDevice.SOURCE_GAMEPAD == android.view.InputDevice.SOURCE_GAMEPAD) {
+            session.sendKeyEvent(event.action, event.keyCode)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun notify(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+}
