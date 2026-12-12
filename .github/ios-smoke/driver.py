@@ -44,20 +44,29 @@ def sim(*args, timeout=60):
     return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
 
 
+async def keep_desktop_online(desktop):
+    while True:
+        desktop.heartbeat_if_due()
+        await asyncio.sleep(.25)
+
+
 async def run(device, screen, directory):
+    folder = Path(await asyncio.to_thread(sim, "get_app_container", device, APP_ID, "data"))
     server = WorldServer(directory / "world.db")
     host, port = await server.start(port=0)
     desktop = WorldConnection(host, port, "kanto", "PC", 0, directory / "pc.json")
+    keepalive = None
     try:
         await asyncio.to_thread(desktop.connect, (1, 0, 3, 1, 37, 12, 15, 1, 0))
+        keepalive = asyncio.create_task(keep_desktop_online(desktop))
         os.environ["SIMCTL_CHILD_WORLD_PORT"] = str(port)
-        folder = Path(sim("get_app_container", device, APP_ID, "data"))
         result = folder / "Documents" / "result"
-        print(sim("launch", device, APP_ID))
+        print(await asyncio.to_thread(sim, "launch", device, APP_ID))
         online = []
         departures = 0
         for _ in range(240):
-            desktop.heartbeat_if_due()
+            if keepalive.done():
+                keepalive.result()
             for message in desktop.poll():
                 if message["type"] == "player_joined":
                     assert message["player"]["x"] == 11, message["type"]
@@ -67,17 +76,22 @@ async def run(device, screen, directory):
             status = result.read_text() if result.exists() else ""
             if status == "MENU" and not screen.exists():
                 await asyncio.sleep(1.5)
-                sim("io", device, "screenshot", str(screen))
+                await asyncio.to_thread(sim, "io", device, "screenshot", str(screen))
             if status.startswith("FAIL"):
                 raise RuntimeError(status)
-            if status == "PASS" and departures == 2:
-                assert len(online) == 2 and len(set(online)) == 1 and screen.exists()
+            if status == "PASS" and departures >= 2:
+                assert departures == len(online) == 2 and len(set(online)) == 1 and screen.exists(), (
+                    f"Unexpected presence events. Joins {len(online)}, departures {departures}"
+                )
                 print("Simulator passed. Rendered GBA frames, round-tripped a 128 KiB save, "
                       "met the desktop peer, paused, reconnected with the same ID and went offline.")
                 return
             await asyncio.sleep(.25)
         raise TimeoutError(f"Simulator status {status!r}. Joins {len(online)}, departures {departures}")
     finally:
+        if keepalive is not None:
+            keepalive.cancel()
+            await asyncio.gather(keepalive, return_exceptions=True)
         desktop.close()
         await server.close()
 
