@@ -35,5 +35,7 @@ jobs:
         if: always()
         with:
           name: FireRed-Link-iOS-Menu
-          path: ${{ runner.temp }}/mobile/menu.png
+          path: |
+            ${{ runner.temp }}/mobile/menu.png
+            ${{ runner.temp }}/mobile/failure.png
           if-no-files-found: warn

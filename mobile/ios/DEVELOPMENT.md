@@ -36,3 +36,9 @@
   synthetic lobby frames and 256 native battle frames in both directions,
   trade handoffs, a desktop client and a 33-second foreground pause without
   changing emulated RAM or losing the player ID. Pin this test in CI.
+
+* `aaeecdf` passed all 74 [crossplay checks](https://github.com/Arda-Duzbeyaz/pokefirered/actions/runs/49017366803/job/150770555273)
+  on GitHub. The first Simulator compile exposed Swift's private synthesized
+  initializer for the connection view. Add an explicit closure initializer
+  for both callers. Include a failure screenshot and process logs if the
+  simulator harness fails at runtime.

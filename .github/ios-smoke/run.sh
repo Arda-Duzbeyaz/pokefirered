@@ -11,6 +11,7 @@ xcrun simctl boot "$device"
 xcodebuild -quiet -project "$out/delta/Cores/GBADeltaCore/GBADeltaCore.xcodeproj" \
     -target GBADeltaCore -configuration Release -sdk iphonesimulator ARCHS="$arch" \
     ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+    GCC_OPTIMIZATION_LEVEL=0 SWIFT_OPTIMIZATION_LEVEL=-Onone \
     SYMROOT="$out/products" OBJROOT="$out/objects" build
 frameworks="$out/products/Release-iphonesimulator"
 mkdir -p "$app/Frameworks"
@@ -25,4 +26,8 @@ python3 "$sim/driver.py" bundle "$app"
 codesign --force --deep --sign - "$app"
 xcrun simctl bootstatus "$device"
 xcrun simctl install "$device" "$app"
-python3 "$sim/driver.py" "$device" "$out/menu.png"
+if ! python3 "$sim/driver.py" "$device" "$out/menu.png"; then
+    xcrun simctl io "$device" screenshot "$out/failure.png" || true
+    xcrun simctl spawn "$device" log show --last 2m --style compact --predicate 'process == "Smoke"' | tail -60 || true
+    exit 1
+fi

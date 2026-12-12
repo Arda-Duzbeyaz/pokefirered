@@ -53,7 +53,7 @@ private final class ServerCheck: ObservableObject {
 
 @MainActor
 struct FireRedConnectionView: View {
-    let close: (Bool) -> Void
+    private let close: (Bool) -> Void
     @StateObject private var probe = ServerCheck()
     @State private var host = UserDefaults.standard.string(forKey: "FireRedHost") ?? "100.70.120.34"
     @State private var port = UserDefaults.standard.string(forKey: "FireRedPort") ?? "8765"
@@ -62,6 +62,10 @@ struct FireRedConnectionView: View {
     @State private var status = GBAEmulatorBridge.fireRedStatus()
     @State private var peers = GBAEmulatorBridge.fireRedPeerCount()
     @State private var error: String?
+
+    init(close: @escaping (Bool) -> Void) {
+        self.close = close
+    }
 
     private var trainer: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var validEndpoint: Bool { IPv4Address(host) != nil && (UInt16(port) ?? 0) > 0 }
