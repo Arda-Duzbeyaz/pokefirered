@@ -1,8 +1,40 @@
 diff --git a/Delta.xcodeproj/project.pbxproj b/Delta.xcodeproj/project.pbxproj
-index f9ada85..0a2e47b 100644
+index f9ada85..ec2f0b7 100644
 --- a/Delta.xcodeproj/project.pbxproj
 +++ b/Delta.xcodeproj/project.pbxproj
-@@ -3074,7 +3074,7 @@
+@@ -91,6 +91,7 @@
+ 		BF31878B1D489AAA00BD020D /* CheatValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF31878A1D489AAA00BD020D /* CheatValidator.swift */; };
+ 		BF34FA071CF0F510006624C7 /* EditCheatViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF34FA061CF0F510006624C7 /* EditCheatViewController.swift */; };
+ 		BF34FA111CF1899D006624C7 /* CheatTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF34FA101CF1899D006624C7 /* CheatTextView.swift */; };
++		FC7ED10111014E21AB120202 /* FireRedConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC7ED10111014E21AB120201 /* FireRedConnectionView.swift */; };
+ 		BF353FF21C5D7FB000C1184C /* PauseViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF353FF11C5D7FB000C1184C /* PauseViewController.swift */; };
+ 		BF353FF61C5D837600C1184C /* PauseMenu.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = BF353FF41C5D837600C1184C /* PauseMenu.storyboard */; };
+ 		BF353FF91C5D870B00C1184C /* MenuItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF353FF81C5D870B00C1184C /* MenuItem.swift */; };
+@@ -685,6 +686,7 @@
+ 		BF31878A1D489AAA00BD020D /* CheatValidator.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = CheatValidator.swift; sourceTree = "<group>"; };
+ 		BF34FA061CF0F510006624C7 /* EditCheatViewController.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = EditCheatViewController.swift; sourceTree = "<group>"; };
+ 		BF34FA101CF1899D006624C7 /* CheatTextView.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = CheatTextView.swift; sourceTree = "<group>"; };
++		FC7ED10111014E21AB120201 /* FireRedConnectionView.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = FireRedConnectionView.swift; sourceTree = "<group>"; };
+ 		BF353FF11C5D7FB000C1184C /* PauseViewController.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PauseViewController.swift; sourceTree = "<group>"; };
+ 		BF353FF51C5D837600C1184C /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/PauseMenu.storyboard; sourceTree = "<group>"; };
+ 		BF353FF81C5D870B00C1184C /* MenuItem.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = MenuItem.swift; sourceTree = "<group>"; };
+@@ -1370,6 +1372,7 @@
+ 			isa = PBXGroup;
+ 			children = (
+ 				BF353FF41C5D837600C1184C /* PauseMenu.storyboard */,
++				FC7ED10111014E21AB120201 /* FireRedConnectionView.swift */,
+ 				BF353FF11C5D7FB000C1184C /* PauseViewController.swift */,
+ 				BF7AE8041C2E858400B1B5BC /* GridMenuViewController.swift */,
+ 				D53ED1252F565D8000F5B5C0 /* Menu */,
+@@ -2812,6 +2815,7 @@
+ 				BF5942661E09BBB10051894B /* LoadImageURLOperation.swift in Sources */,
+ 				D5AE78832BEAAD6100ED25DC /* GameSceneDelegate.swift in Sources */,
+ 				D53EF0D42D78E23F005C948A /* AchievementsTracker.swift in Sources */,
++				FC7ED10111014E21AB120202 /* FireRedConnectionView.swift in Sources */,
+ 				BF353FF21C5D7FB000C1184C /* PauseViewController.swift in Sources */,
+ 				BF00BEA625B758AA00C8607D /* SystemBIOS.swift in Sources */,
+ 				BF696B801D9B2B02009639E0 /* Theme.swift in Sources */,
+@@ -3074,7 +3078,7 @@
  				ONLY_ACTIVE_ARCH = YES;
  				OTHER_CFLAGS = "-DGLES_SILENCE_DEPRECATION";
  				OTHER_SWIFT_FLAGS = "-Xfrontend -debug-time-function-bodies";
@@ -11,7 +43,7 @@ index f9ada85..0a2e47b 100644
  				PRODUCT_NAME = Delta;
  				SDKROOT = iphoneos;
  				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-@@ -3129,7 +3129,7 @@
+@@ -3129,7 +3133,7 @@
  				MTL_ENABLE_DEBUG_INFO = NO;
  				OTHER_CFLAGS = "-DGLES_SILENCE_DEPRECATION";
  				OTHER_SWIFT_FLAGS = "-Xfrontend -debug-time-function-bodies";
@@ -20,7 +52,7 @@ index f9ada85..0a2e47b 100644
  				PRODUCT_NAME = Delta;
  				SDKROOT = iphoneos;
  				SWIFT_COMPILATION_MODE = wholemodule;
-@@ -3146,7 +3146,7 @@
+@@ -3146,7 +3150,7 @@
  				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
  				CLANG_ENABLE_MODULES = YES;
  				CLANG_MODULES_AUTOLINK = NO;
@@ -29,7 +61,7 @@ index f9ada85..0a2e47b 100644
  				CODE_SIGN_IDENTITY = "iPhone Developer";
  				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
  				CODE_SIGN_STYLE = Automatic;
-@@ -3196,7 +3196,7 @@
+@@ -3196,7 +3200,7 @@
  					"\"AuthenticationServices\"",
  				);
  				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" -DDEBUG";
@@ -38,7 +70,7 @@ index f9ada85..0a2e47b 100644
  				PROVISIONING_PROFILE = "";
  				PROVISIONING_PROFILE_SPECIFIER = "";
  				STRIP_INSTALLED_PRODUCT = YES;
-@@ -3218,7 +3218,7 @@
+@@ -3218,7 +3222,7 @@
  				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
  				CLANG_ENABLE_MODULES = YES;
  				CLANG_MODULES_AUTOLINK = NO;
@@ -47,7 +79,7 @@ index f9ada85..0a2e47b 100644
  				CODE_SIGN_IDENTITY = "iPhone Developer";
  				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
  				CODE_SIGN_STYLE = Automatic;
-@@ -3230,7 +3230,7 @@
+@@ -3230,7 +3234,7 @@
  					"@executable_path/Frameworks",
  				);
  				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" -DIMPACTOR";
@@ -56,16 +88,93 @@ index f9ada85..0a2e47b 100644
  				PROVISIONING_PROFILE = "";
  				PROVISIONING_PROFILE_SPECIFIER = "";
  				STRIP_INSTALLED_PRODUCT = YES;
+diff --git a/Delta/Emulation/GameViewController.swift b/Delta/Emulation/GameViewController.swift
+index 16e5a0a..37913d3 100644
+--- a/Delta/Emulation/GameViewController.swift
++++ b/Delta/Emulation/GameViewController.swift
+@@ -142,6 +142,37 @@ class GameViewController: DeltaCore.GameViewController
+     
+     //MARK: - Private Properties -
+     private var pauseViewController: PauseViewController?
++    private var fireRedTimer: Timer?
++    private var lastFireRedMessage = "Offline"
++    private var lastFireRedFailure: Date?
++
++    @objc private func updateFireRedConnection()
++    {
++        guard self.game?.type == .gba, let core = self.emulatorCore,
++              UIApplication.shared.applicationState == .active else { return }
++        if core.state == .paused, self.pauseViewController != nil
++        {
++            // No game memory is read or written on the UI thread.
++            GBAEmulatorBridge.serviceFireRedMenu()
++        }
++        guard core.state == .running, self.viewIfLoaded?.window != nil,
++              self.presentedViewController == nil else { return }
++        let status = GBAEmulatorBridge.fireRedStatus()
++        guard self.lastFireRedMessage != status else { return }
++        self.lastFireRedMessage = status
++        if status == "Connected" || status == "Offline"
++        {
++            self.lastFireRedFailure = nil
++        }
++        else
++        {
++            guard status != "Connecting", !status.hasPrefix("Reconnecting") else { return }
++            if let previous = self.lastFireRedFailure, Date().timeIntervalSince(previous) < 30 { return }
++            self.lastFireRedFailure = Date()
++        }
++        let toast = RSTToastView(text: "FireRed Link", detailText: status)
++        self.show(toast, duration: 2.0)
++    }
+     private var pausingGameController: GameController?
+     
+     // Prevents the same save state from being saved multiple times
+@@ -370,6 +401,7 @@ class GameViewController: DeltaCore.GameViewController
+     
+     deinit
+     {
++        self.fireRedTimer?.invalidate()
+         self.emulatorCore?.removeObserver(self, forKeyPath: #keyPath(EmulatorCore.state), context: &kvoContext)
+     }
+     
+@@ -472,6 +504,10 @@ extension GameViewController
+     override func viewDidLoad()
+     {
+         super.viewDidLoad()
++
++        self.fireRedTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
++            DispatchQueue.main.async { [weak self] in self?.updateFireRedConnection() }
++        }
+         
+         // Lays out self.gameView, so we can pin self.sustainButtonsContentView to it without resulting in a temporary "cannot satisfy constraints".
+         self.view.layoutIfNeeded()
+@@ -918,6 +954,7 @@ extension GameViewController
+             self.startGameActivity()
+             
+         case "unwindToGames":
++            if self.game?.type == .gba { GBAEmulatorBridge.disconnectFireRed() }
+             if self.isGameScene
+             {
+                 guard let session = self.view.window?.windowScene?.session else { return }
+@@ -2923,6 +2960,7 @@ private extension GameViewController
+ {
+     @objc func didEnterBackground(with notification: Notification)
+     {
++        if self.game?.type == .gba { GBAEmulatorBridge.suspendFireRed() }
+         self.updateAutoSaveState()
+         
+         if let emulatorCore, emulatorCore.isWirelessMultiplayerActive
 diff --git a/Delta/Pause Menu/PauseViewController.swift b/Delta/Pause Menu/PauseViewController.swift
-index b069cd0..600c5bd 100644
+index b069cd0..5a94a06 100644
 --- a/Delta/Pause Menu/PauseViewController.swift	
 +++ b/Delta/Pause Menu/PauseViewController.swift	
 @@ -10,6 +10,7 @@ import UIKit
  import SwiftUI
-
+ 
  import DeltaCore
 +import GBADeltaCore
-
+ 
  class PauseViewController: UIViewController, PauseInfoProviding
  {
 @@ -20,7 +21,7 @@ class PauseViewController: UIViewController, PauseInfoProviding
@@ -85,60 +194,26 @@ index b069cd0..600c5bd 100644
      
      /// PauseInfoProviding
      var pauseText: String?
-@@ -241,6 +243,52 @@ extension PauseViewController: UINavigationControllerDelegate
-
+@@ -241,6 +243,18 @@ extension PauseViewController: UINavigationControllerDelegate
+ 
  private extension PauseViewController
  {
 +    func showFireRedMultiplayer()
 +    {
-+        let defaults = UserDefaults.standard
-+        let alert = UIAlertController(title: "FireRed Link", message: GBAEmulatorBridge.fireRedStatus(),
-+                                      preferredStyle: .alert)
-+        let fields = [
-+            ("Tailscale IPv4", defaults.string(forKey: "FireRedHost") ?? "100.70.120.34"),
-+            ("Port", defaults.string(forKey: "FireRedPort") ?? "8765"),
-+            ("Trainer name", defaults.string(forKey: "FireRedTrainer") ?? ""),
-+            ("Avatar 0 or 1", defaults.string(forKey: "FireRedAvatar") ?? "0")
-+        ]
-+        for (label, initial) in fields
-+        {
-+            alert.addTextField { field in
-+                field.placeholder = label
-+                field.text = initial
-+                field.autocorrectionType = .no
++        let panel = FireRedConnectionView { [weak self] resume in
++            self?.dismiss(animated: true) {
++                if resume { self?.dismiss() }
 +            }
 +        }
-+        alert.addAction(UIAlertAction(title: "Close", style: .cancel))
-+        alert.addAction(UIAlertAction(title: "Disconnect", style: .destructive) { _ in
-+            GBAEmulatorBridge.disconnectFireRed()
-+        })
-+        alert.addAction(UIAlertAction(title: "Connect", style: .default) { [weak alert, weak self] _ in
-+            guard let inputs = alert?.textFields, inputs.count == 4 else { return }
-+            let values = inputs.map { ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-+            guard let port = Int(values[1]), let avatar = Int(values[3]),
-+                  GBAEmulatorBridge.configureFireRed(host: values[0], port: port, trainer: values[2], avatar: avatar)
-+            else
-+            {
-+                let error = UIAlertController(title: "Check connection details",
-+                                              message: "Enter an IPv4 address, port, 1–7 character trainer name and avatar.",
-+                                              preferredStyle: .alert)
-+                error.addAction(UIAlertAction(title: "OK", style: .default))
-+                self?.present(error, animated: true)
-+                return
-+            }
-+            for (key, value) in zip(["FireRedHost", "FireRedPort", "FireRedTrainer", "FireRedAvatar"], values)
-+            {
-+                defaults.set(value, forKey: key)
-+            }
-+            self?.dismiss()
-+        })
-+        self.present(alert, animated: true)
++        let controller = UIHostingController(rootView: panel)
++        controller.sheetPresentationController?.prefersGrabberVisible = true
++        self.present(controller, animated: true)
 +    }
 +
      func updatePauseItems()
      {
          self.saveStateItem = nil
-@@ -250,8 +298,17 @@ private extension PauseViewController
+@@ -250,8 +264,18 @@ private extension PauseViewController
          self.fastForwardItem = nil
          self.screenshotItem = nil
          self.eventsItem = nil
@@ -148,8 +223,9 @@ index b069cd0..600c5bd 100644
 +
 +        if emulatorCore.game.type == .gba
 +        {
-+            let image = UIImage(systemName: "person.2") ?? UIImage()
-+            self.multiplayerItem = MenuItem(text: "Multiplayer", image: image, action: { [weak self] _ in
++            let image = UIImage(systemName: "person.2.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 32))
++            self.multiplayerItem = MenuItem(text: "Multiplayer", image: image, action: { [weak self] item in
++                item.isSelected = false
 +                self?.showFireRedMultiplayer()
 +            })
 +        }
@@ -157,10 +233,19 @@ index b069cd0..600c5bd 100644
          self.saveStateItem = MenuItem(text: NSLocalizedString("Save State", comment: ""), image: #imageLiteral(resourceName: "SaveSaveState"), action: { [unowned self] item in
              self.saveStatesViewControllerMode = .saving
 diff --git a/Delta/Supporting Files/Info.plist b/Delta/Supporting Files/Info.plist
-index f6672f6..9574ebd 100644
+index f6672f6..ccb8e54 100644
 --- a/Delta/Supporting Files/Info.plist	
 +++ b/Delta/Supporting Files/Info.plist	
-@@ -210,7 +210,7 @@
+@@ -133,6 +133,8 @@
+ 			</array>
+ 		</dict>
+ 	</array>
++	<key>CFBundleDisplayName</key>
++	<string>FireRed Link</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>$(EXECUTABLE_NAME)</string>
+ 	<key>CFBundleIdentifier</key>
+@@ -210,7 +212,7 @@
  		<string>_altserver._tcp</string>
  	</array>
  	<key>NSLocalNetworkUsageDescription</key>
@@ -174,9 +259,9 @@ index 00accbc..33291a8 100755
 --- a/Systems/build.sh
 +++ b/Systems/build.sh
 @@ -19,6 +19,6 @@ esac
-
+ 
  OUTPUT_DIR="$BUILD_DIR/Build/Products/$CONFIG_FOLDER"
-
+ 
 -xcodebuild -workspace Systems.xcworkspace -scheme $SCHEME -configuration ${CONFIGURATION} -destination "generic/platform=$PLATFORM" -derivedDataPath $BUILD_DIR BITCODE_GENERATION_MODE=bitcode
 +xcodebuild -workspace Systems.xcworkspace -scheme $SCHEME -configuration ${CONFIGURATION} -destination "generic/platform=$PLATFORM" -derivedDataPath $BUILD_DIR CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
          

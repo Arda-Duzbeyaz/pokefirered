@@ -145,6 +145,9 @@ struct Bridge {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal));
 #endif
         sockaddr_in addr{};
+#ifdef __APPLE__
+        addr.sin_len = sizeof(addr);
+#endif
         addr.sin_family = AF_INET;
         addr.sin_port = htons(port);
         inet_pton(AF_INET, host.c_str(), &addr.sin_addr);
@@ -283,6 +286,11 @@ struct Bridge {
             }
             if (incoming.size() > lineLimit) throw std::runtime_error("Oversized server packet");
         }
+        if (phase == online && now - lastHeartbeat >= 5s) {
+            send({{"type", "heartbeat"}});
+            send({{"type", "snapshot"}});
+            lastHeartbeat = now;
+        }
     }
 
     void publishPlayers(uint8_t *p) {
@@ -312,12 +320,16 @@ struct Bridge {
         }
     }
 
-    void invitations(uint8_t *p) {
+    void publishInvitation(uint8_t *p) {
         if (pendingDirect) {
             for (size_t i = 0; i < directEvent.size(); ++i) write(p + 24 + i * 4, directEvent[i]);
             write(p + 20, read<uint32_t>(p + 20) + 1);
             pendingDirect = false;
         }
+    }
+
+    void invitations(uint8_t *p) {
+        publishInvitation(p);
         const uint32_t seq = read<uint32_t>(p + 4);
         if (seq > commandSeq) {
             auto action = read<uint32_t>(p + 8), arg = read<uint32_t>(p + 12);
@@ -339,6 +351,18 @@ struct Bridge {
             } else if (action == 5) send({{"type", "direct_cancel"}, {"token", arg}});
         }
         commandSeq = seq;
+    }
+
+    void clearRemote(uint8_t *ram) {
+        auto *link = ram + cableOffset;
+        auto *direct = ram + directOffset;
+        publishPlayers(ram + presenceOffset);
+        // Never replay an offer or command made before a disconnect or state load.
+        commandSeq = read<uint32_t>(direct + 4);
+        publishInvitation(direct);
+        write(link + 12, (read<uint32_t>(link + 8) & 1) ? failed : 0);
+        link[18] = 255;
+        link[19] = 0;
     }
 
     void leaveCable() {
@@ -427,15 +451,11 @@ struct Bridge {
         auto now = Clock::now();
         if (host.empty() || local[0] != 1 || !(local[7] & 1)) {
             if (fd != -1) close(host.empty() ? "Offline" : "Waiting for the overworld");
+            else message = host.empty() ? "Offline" : "Waiting for the overworld";
         } else {
             if (phase == offline && now >= retry) open(local, now);
             pump(now);
             if (phase == online) {
-                if (now - lastHeartbeat >= 5s) {
-                    send({{"type", "heartbeat"}});
-                    send({{"type", "snapshot"}});
-                    lastHeartbeat = now;
-                }
                 if (local != previous && now - lastMove >= 40ms) {
                     Json move = position(local);
                     move["type"] = "move";
@@ -450,10 +470,7 @@ struct Bridge {
                 return;
             }
         }
-        publishPlayers(presence);
-        write(link + 12, (game & 1) ? failed : 0);
-        link[18] = 255;
-        link[19] = 0;
+        clearRemote(ram);
     }
 };
 
@@ -508,17 +525,27 @@ extern "C" void firered_status(char *out, size_t capacity) {
     if (out && capacity) std::snprintf(out, capacity, "%s", bridge.message.c_str());
 }
 
+extern "C" int firered_peer_count() {
+    std::lock_guard<std::mutex> lock(gate);
+    return bridge.phase == Bridge::online ? static_cast<int>(bridge.players.size()) : -1;
+}
+
+extern "C" void firered_idle() {
+    std::lock_guard<std::mutex> lock(gate);
+    try {
+        bridge.pump(Clock::now());
+    } catch (const std::exception &error) {
+        bridge.close(error.what());
+    }
+}
+
 extern "C" void firered_frame(uint8_t *ram, size_t size) {
     std::lock_guard<std::mutex> lock(gate);
     try {
         bridge.frame(ram, size);
     } catch (const std::exception &error) {
         bridge.close(error.what());
-        if (validMailboxes(ram, size)) {
-            write(ram + cableOffset + 12, failed);
-            ram[cableOffset + 18] = 255;
-            ram[cableOffset + 19] = 0;
-        }
+        if (validMailboxes(ram, size)) bridge.clearRemote(ram);
     }
 }
 
@@ -526,13 +553,5 @@ extern "C" void firered_reset(uint8_t *ram, size_t size) {
     std::lock_guard<std::mutex> lock(gate);
     bridge.close(bridge.host.empty() ? "Offline" : "Reconnecting after reset");
     bridge.observed = false;
-    if (validMailboxes(ram, size)) {
-        auto *link = ram + cableOffset;
-        write(link + 12, read<uint32_t>(link + 8) & 1 ? failed : 0);
-        link[18] = 255;
-        link[19] = 0;
-        bridge.publishPlayers(ram + presenceOffset);
-        bridge.pendingDirect = true;
-        bridge.commandSeq = read<uint32_t>(ram + directOffset + 4);
-    }
+    if (validMailboxes(ram, size)) bridge.clearRemote(ram);
 }

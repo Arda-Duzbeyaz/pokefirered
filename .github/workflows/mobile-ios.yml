@@ -13,6 +13,16 @@ on:
 permissions:
   contents: read
 jobs:
+  crossplay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test server, desktop and mobile bridges with both GBA cores
+        run: |
+          python3 -m unittest discover -s netplay -q
+          mobile/prepare.sh core-tests "$RUNNER_TEMP/cores"
+          mobile/tests/run.sh "$RUNNER_TEMP/cores" --mixed-cores
   ipa:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 40
@@ -32,6 +42,8 @@ jobs:
         run: mobile/prepare.sh ios "$RUNNER_TEMP/mobile"
       - name: Build unsigned iOS application
         run: mobile/ios/build.sh "$RUNNER_TEMP/mobile"
+      - name: Verify device application and bridge
+        run: python3 mobile/tests/verify_ipa.py "$RUNNER_TEMP/mobile/FireRed-Link-unsigned.ipa"
       - uses: actions/upload-artifact@v4
         with:
           name: FireRed-Link-iOS-Unsigned

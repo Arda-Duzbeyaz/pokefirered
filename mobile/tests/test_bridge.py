@@ -60,6 +60,9 @@ class Core:
 
 
 class MobileBridgeTests(unittest.TestCase):
+    def make_core(self, name, x):
+        return Core(self.temp.name, name, x)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -72,8 +75,8 @@ class MobileBridgeTests(unittest.TestCase):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         self.addCleanup(self.stopServer)
-        self.red = Core(self.temp.name, "RED", 11)
-        self.blue = Core(self.temp.name, "BLUE", 12)
+        self.red = self.make_core("RED", 11)
+        self.blue = self.make_core("BLUE", 12)
         for core in (self.red, self.blue):
             core.start(self.port)
             self.addCleanup(core.bridge.firered_disconnect)
@@ -102,6 +105,55 @@ class MobileBridgeTests(unittest.TestCase):
         self.until(lambda: self.red.get(PRESENCE + 28, "<B") == 0)
         self.until(lambda: self.red.get(PRESENCE + 28, "<B") == 1)
         self.assertEqual(json.loads(self.blue.identity.read_text())["playerId"], original)
+
+    def test_paused_menu_services_world_without_touching_ram(self):
+        self.until(lambda: self.red.bridge.firered_peer_count() == 1)
+        before = bytes(self.red.ram)
+        self.blue.bridge.firered_disconnect()
+        end = time.monotonic() + 3
+        while time.monotonic() < end and self.red.bridge.firered_peer_count() != 0:
+            self.red.bridge.firered_idle()
+            time.sleep(.01)
+        self.assertEqual(self.red.bridge.firered_peer_count(), 0)
+        self.assertEqual(bytes(self.red.ram), before)
+        self.assertEqual(self.red.status(), "Connected")
+        self.red.frame()
+        self.assertEqual(self.red.get(PRESENCE + 28, "<B"), 0)
+        self.red.bridge.firered_suspend()
+        self.red.bridge.firered_idle()
+        self.assertEqual(self.red.bridge.firered_peer_count(), -1)
+
+    def test_load_state_drops_stale_offer_and_offline_invite(self):
+        self.until(lambda: self.red.get(PRESENCE + 36) != 0)
+        self.red.command(1, self.red.get(PRESENCE + 36))
+        self.until(lambda: self.blue.get(DIRECT + 24) == 1)
+        remote = self.blue.get(PRESENCE + 36)
+        self.blue.bridge.firered_reset(self.blue.ram, len(self.blue.ram))
+        self.assertEqual(self.blue.get(DIRECT + 24), 0)
+        self.assertEqual(self.blue.get(DIRECT + 28), 0)
+        self.assertEqual(self.blue.get(PRESENCE + 28, "<B"), 0)
+        self.blue.bridge.firered_disconnect()
+        self.blue.command(1, remote)
+        self.blue.frame()
+        self.blue.start(self.port)
+        self.until(lambda: self.blue.bridge.firered_peer_count() == 1)
+        self.assertEqual(self.blue.get(DIRECT + 24), 0)
+
+    def test_three_trainers_move_and_disconnect_in_one_world(self):
+        self.until(lambda: self.red.get(PRESENCE + 33, "<B") == 12)
+        desktop = WorldConnection("127.0.0.1", self.port, "kanto", "LEAF", 0,
+                                  Path(self.temp.name) / "desktop.json")
+        desktop.connect((1, 0, 4, 1, 37, 10, 15, 1, 0))
+        self.addCleanup(desktop.close)
+        self.until(lambda: all(p.bridge.firered_peer_count() == 2 for p in (self.red, self.blue)))
+        self.assertEqual({self.red.get(PRESENCE + offset, "<B") for offset in (33, 45)}, {10, 12})
+        self.blue.put(PRESENCE + 18, "<6B", 2, 4, 5, 6, 7, 3)
+        self.until(lambda: self.red.get(PRESENCE + 31, "<B") == 4)
+        self.assertEqual(bytes(self.red.ram[PRESENCE + 30:PRESENCE + 36]), bytes([2, 4, 5, 6, 7, 2]))
+        self.blue.bridge.firered_disconnect()
+        self.until(lambda: self.red.bridge.firered_peer_count() == 1)
+        self.assertEqual(self.red.get(PRESENCE + 28, "<B"), 0)
+        self.assertEqual(self.red.get(PRESENCE + 45, "<B"), 10)
 
     def test_direct_trade_first_phase_then_native_handoffs_and_cable_reset(self):
         self.until(lambda: self.red.get(PRESENCE + 36) != 0)

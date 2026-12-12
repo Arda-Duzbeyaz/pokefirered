@@ -13,6 +13,10 @@ int firered_configure(const char *host, unsigned port, const char *name, unsigne
 void firered_disconnect(void);
 void firered_suspend(void);
 void firered_status(char *out, size_t capacity);
+/* Service an existing socket while a menu pauses the CPU. Never touches RAM. */
+void firered_idle(void);
+/* Other trainers in this world, or -1 before the welcome packet. */
+int firered_peer_count(void);
 void firered_frame(uint8_t *ewram, size_t size);
 void firered_reset(uint8_t *ewram, size_t size);
 
