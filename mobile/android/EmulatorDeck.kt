@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -54,6 +55,8 @@ private fun keypadBackground(context: Context, fill: Int, active: Int, radius: I
 internal class EmulatorDeck(
     context: Context,
     private val display: View,
+    private val status: View,
+    private val menu: View,
     onKey: (Int, Boolean) -> Unit
 ) : ViewGroup(context) {
     private val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ConsoleColors.panel }
@@ -71,9 +74,12 @@ internal class EmulatorDeck(
     init {
         setWillNotDraw(false)
         isMotionEventSplittingEnabled = true
+        setBackgroundColor(ConsoleColors.paper)
         addView(display)
         addView(dpad)
         buttons.forEach { addView(it) }
+        addView(status)
+        addView(menu)
     }
 
     fun release() {
@@ -90,6 +96,9 @@ internal class EmulatorDeck(
         } else {
             arrangePortrait(width, height)
         }
+        val image = positions.getValue(display)
+        dpad.setOverImage(Rect.intersects(image, positions.getValue(dpad)))
+        buttons.forEach { it.setOverImage(Rect.intersects(image, positions.getValue(it))) }
         positions.forEach { (view, rect) ->
             view.measure(MeasureSpec.makeMeasureSpec(rect.width(), MeasureSpec.EXACTLY),
                          MeasureSpec.makeMeasureSpec(rect.height(), MeasureSpec.EXACTLY))
@@ -107,9 +116,10 @@ internal class EmulatorDeck(
 
     private fun arrangePortrait(width: Int, height: Int) {
         val edge = context.dp(18)
-        val panelHeight = min(context.dp(310), height * 48 / 100)
+        val panelHeight = min(context.dp(310), height * 50 / 100)
         panelTop = height - panelHeight
-        placeDisplay(edge, context.dp(14), width - 2 * edge, panelTop - context.dp(28))
+        val header = placeHeader(width)
+        placeDisplay(0, header, width, panelTop - header)
         val shoulderY = panelTop + context.dp(16)
         val shoulderWidth = min(context.dp(82), width / 4)
         val shoulderHeight = min(context.dp(44), panelHeight / 6)
@@ -122,43 +132,54 @@ internal class EmulatorDeck(
         val faceSize = min(context.dp(68), min(width / 5, padSize / 2))
         place(a, width - edge - faceSize, padY + padSize / 9, faceSize, faceSize)
         place(b, width - edge - 2 * faceSize - context.dp(9), padY + padSize * 4 / 9, faceSize, faceSize)
-        placePauseKeys(width, height)
-    }
-
-    private fun arrangeLandscape(width: Int, height: Int) {
-        val edge = context.dp(12)
-        val rail = min(context.dp(164), width * 22 / 100)
-        val padSize = min(rail - 2 * edge, height * 64 / 100)
-        panelTop = 0
-        placeDisplay(rail, edge, width - 2 * rail, height - edge - context.dp(52))
-        val shoulderWidth = min(rail - 2 * edge, context.dp(88))
-        val shoulderHeight = min(context.dp(44), height / 5)
-        place(l, (rail - shoulderWidth) / 2, edge, shoulderWidth, shoulderHeight)
-        place(r, width - (rail + shoulderWidth) / 2, edge, shoulderWidth, shoulderHeight)
-        val padY = (height - padSize) / 2 + shoulderHeight / 2
-        place(dpad, (rail - padSize) / 2, padY, padSize, padSize)
-        val faceSize = min(context.dp(68), min((rail - 2 * edge - context.dp(6)) / 2, height / 4))
-        place(a, width - edge - faceSize, padY + padSize / 9, faceSize, faceSize)
-        place(b, width - rail + edge, padY + padSize / 2, faceSize, faceSize)
-        placePauseKeys(width, height)
-    }
-
-    private fun placePauseKeys(width: Int, height: Int) {
-        val gap = context.dp(10)
         val keyWidth = context.dp(76)
+        val gap = context.dp(10)
         val keyHeight = context.dp(42)
         val y = height - keyHeight - context.dp(6)
         place(select, (width - gap) / 2 - keyWidth, y, keyWidth, keyHeight)
         place(start, (width + gap) / 2, y, keyWidth, keyHeight)
     }
 
+    private fun arrangeLandscape(width: Int, height: Int) {
+        panelTop = 0
+        placeDisplay(0, 0, width, height)
+        val header = placeHeader(width)
+        val edge = context.dp(8)
+        val gutter = positions.getValue(display).left
+        val slimKeyWidth = min(context.dp(80), max(context.dp(60), gutter - 2 * edge))
+        val slimKeyHeight = min(context.dp(40), height / 7)
+        val shoulderY = header + context.dp(5)
+        place(l, edge, shoulderY, slimKeyWidth, slimKeyHeight)
+        place(r, width - edge - slimKeyWidth, shoulderY, slimKeyWidth, slimKeyHeight)
+        val footerY = height - slimKeyHeight - edge
+        place(select, edge, footerY, slimKeyWidth, slimKeyHeight)
+        place(start, width - edge - slimKeyWidth, footerY, slimKeyWidth, slimKeyHeight)
+
+        val gap = context.dp(7)
+        val controlsTop = shoulderY + slimKeyHeight + gap
+        val controlsBottom = footerY - gap
+        val controlsHeight = (controlsBottom - controlsTop).coerceAtLeast(0)
+        val padSize = min(controlsHeight, min(context.dp(132), max(context.dp(106), gutter)))
+        place(dpad, edge, controlsBottom - padSize, padSize, padSize)
+        val faceSize = min(context.dp(66), ((controlsHeight - gap) / 2).coerceAtLeast(0))
+        place(a, width - edge - faceSize, controlsBottom - 2 * faceSize - gap, faceSize, faceSize)
+        place(b, width - edge - faceSize - faceSize / 3, controlsBottom - faceSize, faceSize, faceSize)
+    }
+
+    private fun placeHeader(width: Int): Int {
+        val edge = context.dp(8)
+        val menuHeight = context.dp(44)
+        val menuWidth = context.dp(66)
+        val statusHeight = context.dp(28)
+        place(status, edge, edge + (menuHeight - statusHeight) / 2, context.dp(90), statusHeight)
+        place(menu, width - edge - menuWidth, edge, menuWidth, menuHeight)
+        return menuHeight + 2 * edge
+    }
+
     private fun placeDisplay(left: Int, top: Int, width: Int, height: Int) {
-        val bezel = context.dp(9)
-        val availableWidth = (width - 2 * bezel).coerceAtLeast(0)
-        val availableHeight = (height - 2 * bezel).coerceAtLeast(0)
-        val pixels = min(availableWidth / 3, availableHeight / 2)
-        val displayWidth = pixels * 3 + 2 * bezel
-        val displayHeight = pixels * 2 + 2 * bezel
+        val pixels = min(width.coerceAtLeast(0) / 3, height.coerceAtLeast(0) / 2)
+        val displayWidth = pixels * 3
+        val displayHeight = pixels * 2
         place(display, left + (width - displayWidth) / 2, top + (height - displayHeight) / 2,
               displayWidth, displayHeight)
     }
@@ -173,28 +194,39 @@ private class GameKey(
     label: String,
     private val code: Int,
     private val onKey: (Int, Boolean) -> Unit,
-    round: Boolean = false
+    private val round: Boolean = false
 ) : TextView(context) {
     private var pointer = -1
     private val releasePulse = Runnable { release() }
+    private val primary = label == "A"
+    private var overImage = false
 
     init {
         text = label
         gravity = Gravity.CENTER
         setTypeface(Typeface.DEFAULT, Typeface.BOLD)
         textSize = if (round) 25f else 13f
-        val primary = label == "A"
         setTextColor(if (primary) ConsoleColors.ink else ConsoleColors.white)
-        background = keypadBackground(
-            context, if (primary) ConsoleColors.orange else ConsoleColors.button,
-            if (primary) ConsoleColors.orangePressed else ConsoleColors.litButton, if (round) 100 else 18
-        )
+        updateBackground()
         isFocusable = true
         setOnClickListener {
             press()
             removeCallbacks(releasePulse)
             postDelayed(releasePulse, 85)
         }
+    }
+
+    fun setOverImage(overlap: Boolean) {
+        if (overlap == overImage) return
+        overImage = overlap
+        updateBackground()
+    }
+
+    private fun updateBackground() {
+        val fill = if (primary) ConsoleColors.orange else ConsoleColors.button
+        val active = if (primary) ConsoleColors.orangePressed else ConsoleColors.litButton
+        val visibleFill = if (overImage) (fill and 0x00ffffff) or 0xb0000000.toInt() else fill
+        background = keypadBackground(context, visibleFill, active, if (round) 100 else 18)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -241,6 +273,7 @@ private class DirectionPad(
     private val cells = arrayOf(1 to 0, 2 to 1, 1 to 2, 0 to 1)
     private var pointer = -1
     private var directions = 0
+    private var overImage = false
     private val releasePulse = Runnable { update(0) }
 
     init {
@@ -256,6 +289,12 @@ private class DirectionPad(
                 }
             })
         }
+    }
+
+    fun setOverImage(overlap: Boolean) {
+        if (overlap == overImage) return
+        overImage = overlap
+        invalidate()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -276,6 +315,7 @@ private class DirectionPad(
         val cell = width / 3f
         val radius = context.dp(11).toFloat()
         paint.color = ConsoleColors.button
+        if (overImage) paint.alpha = 176
         canvas.drawRoundRect(cell, 0f, cell * 2, height.toFloat(), radius, radius, paint)
         canvas.drawRoundRect(0f, cell, width.toFloat(), cell * 2, radius, radius, paint)
 

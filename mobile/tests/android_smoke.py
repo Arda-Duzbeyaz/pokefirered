@@ -1,4 +1,4 @@
-"""Exercise multiplayer and cartridge save import in the Android APK."""
+"""Exercise fullscreen controls, multiplayer and save import in the Android APK."""
 
 import re
 import socket
@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = "org.fireredlink.android.modern"
+PACKAGE = "org.fireredlink.android.fullscreen"
 ACTIVITY = PACKAGE + "/com.swordfish.libretrodroid.SampleActivity"
 SAVE_SIZE = 128 * 1024
 
@@ -163,14 +163,22 @@ class AndroidSmoke(unittest.TestCase):
             screen = bounds("Game screen")
             width, height = screen[2] - screen[0], screen[3] - screen[1]
             self.assertAlmostEqual(width / height, 1.5, delta=.02)
+            screenshot = adb("exec-out", "screencap", "-p")
+            self.assertEqual(screenshot[:8], b"\x89PNG\r\n\x1a\n")
+            window_width, window_height = struct.unpack_from(">II", screenshot, 16)
             if orientation == "portrait":
+                self.assertGreaterEqual(width, window_width * .98)
+                self.assertLess(bounds("Menu")[1], window_height * .035)
                 self.assertGreater(bounds("A")[1], screen[3])
             else:
-                self.assertGreater(bounds("A")[0], screen[2])
-                self.assertLess(bounds("Right")[2], screen[0])
+                self.assertGreaterEqual(height, min(window_height, window_width * 2 / 3) * .98)
+                self.assertLess(screen[1], window_height * .02)
+                self.assertGreater(bounds("A")[0], window_width * .75)
+                self.assertLess(bounds("Right")[2], window_width * .25)
+            print(f"{orientation}: game {width}x{height} on {window_width}x{window_height}", flush=True)
             folder = Path("android-screenshots")
             folder.mkdir(exist_ok=True)
-            (folder / f"{orientation}.png").write_bytes(adb("exec-out", "screencap", "-p"))
+            (folder / f"{orientation}.png").write_bytes(screenshot)
 
         wait_for_keys(0)
         check_screen("portrait")

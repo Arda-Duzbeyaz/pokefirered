@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.TextUtils
@@ -20,6 +21,7 @@ import android.view.KeyEvent
 import android.view.InputDevice
 import android.view.View
 import android.view.SurfaceView
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -29,7 +31,10 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.swordfish.libretrodroid.session.LibretroDroidSession
@@ -59,6 +64,7 @@ class SampleActivity : AppCompatActivity() {
     private val session = LibretroDroidSession
     private val settings by lazy { getSharedPreferences("firered", MODE_PRIVATE) }
     private val saveLock = Mutex()
+    private lateinit var console: FrameLayout
     private lateinit var surface: SurfaceView
     private lateinit var deck: EmulatorDeck
     private lateinit var emptyScreen: View
@@ -108,10 +114,24 @@ class SampleActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         System.loadLibrary("libretrodroid")
-        setContentView(buildConsole())
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        console = buildConsole()
+        ViewCompat.setOnApplyWindowInsetsListener(console) { view, insets ->
+            val types = WindowInsetsCompat.Type.displayCutout() or
+                (if (game == null) WindowInsetsCompat.Type.systemBars() else 0)
+            val safeArea = insets.getInsets(types)
+            view.setPadding(safeArea.left, safeArea.top, safeArea.right, safeArea.bottom)
+            insets
+        }
+        setContentView(console)
         window.statusBarColor = ConsoleColors.paper
         window.navigationBarColor = ConsoleColors.panel
-        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
+        updateFullscreen()
         lifecycleScope.launch {
             session.errors.collect {
                 coreFailed = true
@@ -125,6 +145,7 @@ class SampleActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        updateFullscreen()
         if (game != null) session.start()
         autoSave = lifecycleScope.launch {
             var seconds = 0
@@ -151,40 +172,20 @@ class SampleActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun buildConsole(): LinearLayout {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(ConsoleColors.paper)
-        }
-        val toolbar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), 0, dp(14), 0)
-        }
-        val title = TextView(this).apply {
-            text = "FireRed Link"
-            setTextColor(ConsoleColors.ink)
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = 19f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
+    private fun buildConsole(): FrameLayout {
+        val root = FrameLayout(this)
         status = TextView(this).apply {
+            gravity = Gravity.CENTER
             setSingleLine()
             ellipsize = TextUtils.TruncateAt.END
             textSize = 12f
             setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-            maxWidth = dp(122)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(6), 0, dp(6), 0)
         }
-        toolbar.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        toolbar.addView(status, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
-        toolbar.addView(actionButton("Menu", ConsoleColors.ink, ConsoleColors.white, ::gameMenu),
-                        LinearLayout.LayoutParams(dp(66), dp(44)))
-        root.addView(toolbar, LinearLayout.LayoutParams(-1, dp(60)))
+        val menu = actionButton("Menu", ConsoleColors.ink, ConsoleColors.white, ::gameMenu)
 
         val display = FrameLayout(this).apply {
-            background = shape(Color.rgb(14, 18, 23), dp(20), ConsoleColors.button)
-            setPadding(dp(9), dp(9), dp(9), dp(9))
+            setBackgroundColor(Color.BLACK)
         }
         surface = SurfaceView(this).apply {
             keepScreenOn = true
@@ -199,10 +200,23 @@ class SampleActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams(dp(124), dp(46)))
         }
         display.addView(emptyScreen, FrameLayout.LayoutParams(-1, -1))
-        deck = EmulatorDeck(this, display) { key, held -> updateKey(touchKeys, hardwareKeys, key, held) }
-        root.addView(deck, LinearLayout.LayoutParams(-1, 0, 1f))
+        deck = EmulatorDeck(this, display, status, menu) { key, held ->
+            updateKey(touchKeys, hardwareKeys, key, held)
+        }
+        root.addView(deck, FrameLayout.LayoutParams(-1, -1))
         updateStatus()
         return root
+    }
+
+    private fun updateFullscreen() {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        console.setBackgroundColor(if (landscape && game != null) ConsoleColors.panel else ConsoleColors.paper)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = true
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (game != null) controller.hide(WindowInsetsCompat.Type.systemBars())
+        else controller.show(WindowInsetsCompat.Type.systemBars())
+        ViewCompat.requestApplyInsets(console)
     }
 
     private fun actionButton(label: String, fill: Int, textColor: Int, action: () -> Unit) =
@@ -254,11 +268,13 @@ class SampleActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         releaseInput()
         super.onConfigurationChanged(newConfig)
+        updateFullscreen()
         deck.requestLayout()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::console.isInitialized) updateFullscreen()
         if (!hasFocus) releaseInput()
     }
 
@@ -297,6 +313,7 @@ class SampleActivity : AppCompatActivity() {
         game = rom
         emptyScreen.visibility = View.GONE
         updateStatus()
+        updateFullscreen()
         session.attach(surface)
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) session.start()
     }

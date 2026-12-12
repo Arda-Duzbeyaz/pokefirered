@@ -10,8 +10,8 @@ using its current bridge. No ROM or save data is included in either app.
    `FireRed-Link-Android` and extract `app-standard-debug.apk`. Install it on an
    arm64 or x86-64 Android device with OpenGL ES 3 and Android 6 or newer.
    If Android reports a signing conflict with an earlier build, install
-   `app-modern-debug.apk` from `FireRed-Link-Android-Modern`. It runs alongside
-   the original and Preview apps and uses its own ROM and save storage.
+   `app-fullscreen-debug.apk` from `FireRed-Link-Android-Fullscreen`. It runs
+   alongside the earlier apps and uses its own ROM and save storage.
 2. Join the same Tailscale network as the server. Leave Tailscale connected
    while playing.
 3. Open FireRed Link, tap **Open ROM**, and import the patched GBA file from
@@ -22,9 +22,12 @@ using its current bridge. No ROM or save data is included in either app.
 5. Find each other on the same in-game map. Face an adjacent trainer and press
    **A** to invite them to a single battle or trade.
 
-Slide your thumb across the D-pad to change direction while holding a face
-button. In portrait, the controls sit below the screen. In landscape, the
-direction and action buttons sit on either side of the display.
+Opening a ROM enters fullscreen. Swipe in from the top or bottom to
+temporarily reveal the Android system bars. In portrait, the game uses the
+available width and the controls sit below it. In landscape, the game uses
+the largest 3:2 area the display can fit, with touch controls at the edges.
+Controls that overlap the game are translucent. Slide your thumb across
+the D-pad to change direction while holding a face button.
 
 FireRed Link copies the ROM into app-private storage. Use the in-game Save
 command first, then tap **Menu → Save progress** if you want to flush the cartridge save to

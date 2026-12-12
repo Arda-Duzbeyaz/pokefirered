@@ -35,8 +35,8 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: FireRed-Link-Android-Modern
-          path: ${{ runner.temp }}/mobile/libretrodroid/app/build/outputs/apk/modern/debug/app-modern-debug.apk
+          name: FireRed-Link-Android-Fullscreen
+          path: ${{ runner.temp }}/mobile/libretrodroid/app/build/outputs/apk/fullscreen/debug/app-fullscreen-debug.apk
           if-no-files-found: error
   emulator-smoke:
     needs: apk
@@ -49,7 +49,7 @@ jobs:
           name: FireRed-Link-Android
       - uses: actions/download-artifact@v4
         with:
-          name: FireRed-Link-Android-Modern
+          name: FireRed-Link-Android-Fullscreen
       - name: Enable Android emulator hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -60,7 +60,7 @@ jobs:
           api-level: 34
           arch: x86_64
           disable-animations: true
-          script: adb install app-standard-debug.apk && adb install app-modern-debug.apk && python3 mobile/tests/android_smoke.py
+          script: adb install app-standard-debug.apk && adb install app-fullscreen-debug.apk && python3 mobile/tests/android_smoke.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
