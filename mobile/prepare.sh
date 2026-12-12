@@ -37,7 +37,9 @@ case "$platform" in
         submodules "$out/libretrodroid"
         git -C "$out/libretrodroid" apply "$root/android/libretrodroid.patch"
         install_bridge "$out/libretrodroid/libretrodroid/src/main/cpp/firered"
-        cp "$root/android/SampleActivity.kt"            "$out/libretrodroid/app/src/main/java/com/swordfish/libretrodroid/SampleActivity.kt"
+        app="$out/libretrodroid/app/src/main"
+        cp "$root/android/"{SampleActivity.kt,EmulatorDeck.kt} "$app/java/com/swordfish/libretrodroid/"
+        cp "$root/android/firered_theme.xml" "$app/res/values/"
         rm -rf "$out/libretrodroid/app/src/main/jniLibs"
         ;;
     ios)

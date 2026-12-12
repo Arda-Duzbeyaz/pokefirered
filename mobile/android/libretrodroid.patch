@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index f6b6e6b..483bed0 100644
+index f6b6e6b..73ba15d 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -2,13 +2,29 @@ apply plugin: 'com.android.application'
@@ -24,10 +24,10 @@ index f6b6e6b..483bed0 100644
 +            dimension 'installation'
 +            manifestPlaceholders = [fireredAppLabel: 'FireRed Link']
 +        }
-+        preview {
++        modern {
 +            dimension 'installation'
-+            applicationIdSuffix '.preview'
-+            manifestPlaceholders = [fireredAppLabel: 'FireRed Link Preview']
++            applicationIdSuffix '.modern'
++            manifestPlaceholders = [fireredAppLabel: 'FireRed Link Modern']
 +        }
 +    }
 +
@@ -35,10 +35,10 @@ index f6b6e6b..483bed0 100644
          release {
              minifyEnabled = false
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index a7ac1bd..2b5c85b 100644
+index a7ac1bd..d5d953e 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
-@@ -3,16 +3,15 @@
+@@ -3,19 +3,18 @@
            package="com.android.libretrodroid">
    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
  
@@ -57,7 +57,11 @@ index a7ac1bd..2b5c85b 100644
 +      android:extractNativeLibs="true">
      <activity
          android:name="com.swordfish.libretrodroid.SampleActivity"
-         android:theme="@style/Theme.AppCompat.NoActionBar"
+-        android:theme="@style/Theme.AppCompat.NoActionBar"
++        android:theme="@style/FireRedTheme"
+         android:launchMode="singleTask"
+         android:exported="true"
+         android:configChanges="orientation|screenSize|keyboardHidden">
 diff --git a/libretrodroid/build.gradle b/libretrodroid/build.gradle
 index 9d7e715..ef4ba61 100644
 --- a/libretrodroid/build.gradle

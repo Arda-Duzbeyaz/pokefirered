@@ -2,6 +2,7 @@
 
 import re
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = "org.fireredlink.android.preview"
+PACKAGE = "org.fireredlink.android.modern"
 ACTIVITY = PACKAGE + "/com.swordfish.libretrodroid.SampleActivity"
 SAVE_SIZE = 128 * 1024
 
@@ -22,7 +23,7 @@ def adb(*arguments, data=None):
                           check=True, timeout=30).stdout
 
 
-def mailbox_rom():
+def mailbox_rom(read_input=False):
     data = bytearray(0x39D50 - 0x397E8 + 40)
     struct.pack_into("<IHHII8BI", data, 0, 0x4B4E544F, 4, 64, 2, 0, 1, 0, 4, 1, 37, 11, 15, 1, 0)
     struct.pack_into("<IHH", data, 0x40, 0x4B4C4E54, 6, 1320)
@@ -36,7 +37,16 @@ def mailbox_rom():
     struct.pack_into("<11I", rom, 0xC0, 0xE59F0018, 0xE28F1020, 0xE59F2018,
                      0xE4913004, 0xE4803004, 0xE2522001, 0x1AFFFFFB, 0xEAFFFFFE,
                      0x020397E8, 0, len(data) // 4)
-    return bytes(rom + data).ljust(4096, b"\0")
+    payload = rom + data
+    if read_input:
+        # Read the GBA's active-low KEYINPUT register and publish its direction
+        # and A/B bits as the fixture player's X coordinate.
+        jump = (len(payload) - 0xE4) // 4
+        struct.pack_into("<I", payload, 0xDC, 0xEA000000 | jump)
+        payload += struct.pack("<9I", 0xE59F0014, 0xE59F1014, 0xE1D020B0,
+                               0xE1E02002, 0xE20220F3, 0xE5C12000, 0xEAFFFFFA,
+                               0x04000130, 0x020397FD)
+    return bytes(payload).ljust(4096, b"\0")
 
 def cartridge_save(seed):
     save = bytearray(bytes([seed]) * SAVE_SIZE)
@@ -62,10 +72,19 @@ def wait_for_text(expected, timeout=30):
     raise AssertionError(f"{expected!r} missing from Android screen: {seen}")
 
 
-def tap(text):
+def bounds(text):
     node = wait_for_text(text)
-    left, top, right, bottom = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+    return tuple(map(int, re.findall(r"\d+", node.attrib["bounds"])))
+
+
+def tap(text):
+    left, top, right, bottom = bounds(text)
     adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+
+
+def menu_item(text):
+    tap("Menu")
+    tap(text)
 
 
 class AndroidSmoke(unittest.TestCase):
@@ -93,28 +112,80 @@ class AndroidSmoke(unittest.TestCase):
 
     def test_embedded_core_and_world_connection(self):
         with tempfile.TemporaryDirectory() as tmp:
+            world = Path(tmp) / "world.db"
+            self.write_private("files/test.gba", mailbox_rom(read_input=True))
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
             server = subprocess.Popen(
                 [sys.executable, str(ROOT / "netplay/server.py"), "--port", str(port),
-                 "--db", str(Path(tmp) / "world.db")],
+                 "--db", str(world)],
             )
             try:
-                self.exercise_app(port)
+                self.exercise_app(port, world)
             finally:
                 server.terminate()
                 server.wait(5)
 
-    def exercise_app(self, port):
+    def exercise_app(self, port, world):
         self.start_app(port)
-        tap("Multiplayer")
+        menu_item("Multiplayer")
         wait_for_text("10.0.2.2")
         tap("Connect")
         wait_for_text("Connected")
-        tap("Multiplayer")
+        with sqlite3.connect(world) as database:
+            self.check_controls(database)
+        menu_item("Multiplayer")
         tap("Disconnect")
         wait_for_text("Offline")
+
+    def check_controls(self, database):
+        def wait_for_keys(expected):
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                row = database.execute("SELECT x FROM players WHERE trainer_name = 'SMOKE'").fetchone()
+                if row == (expected,):
+                    return
+                time.sleep(.05)
+            self.fail(f"GBA input never became {expected:#x}. Last reported input was {row}")
+
+        def hold_button(label, expected):
+            left, top, right, bottom = bounds(label)
+            x, y = str((left + right) // 2), str((top + bottom) // 2)
+            hold = subprocess.Popen(["adb", "shell", "input", "swipe", x, y, x, y, "1400"])
+            try:
+                wait_for_keys(expected)
+            finally:
+                hold.wait(timeout=15)
+            wait_for_keys(0)
+
+        def check_screen(orientation):
+            screen = bounds("Game screen")
+            width, height = screen[2] - screen[0], screen[3] - screen[1]
+            self.assertAlmostEqual(width / height, 1.5, delta=.02)
+            if orientation == "portrait":
+                self.assertGreater(bounds("A")[1], screen[3])
+            else:
+                self.assertGreater(bounds("A")[0], screen[2])
+                self.assertLess(bounds("Right")[2], screen[0])
+            folder = Path("android-screenshots")
+            folder.mkdir(exist_ok=True)
+            (folder / f"{orientation}.png").write_bytes(adb("exec-out", "screencap", "-p"))
+
+        wait_for_keys(0)
+        check_screen("portrait")
+        hold_button("Left", 0x20)
+        hold_button("A", 1)
+        adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+        adb("shell", "settings", "put", "system", "user_rotation", "1")
+        try:
+            time.sleep(2)
+            check_screen("landscape")
+            hold_button("Up", 0x40)
+            hold_button("B", 2)
+        finally:
+            adb("shell", "settings", "put", "system", "user_rotation", "0")
+            time.sleep(2)
 
     def test_import_cartridge_save_and_keep_backup(self):
         old_save = bytes(range(256)) * (SAVE_SIZE // 256)
@@ -133,7 +204,7 @@ class AndroidSmoke(unittest.TestCase):
                 source.write_bytes(data)
                 adb("push", str(source), f"/sdcard/Download/{name}")
 
-        tap("Import Save")
+        menu_item("Import Save")
         tap("Show roots")
         tap("Downloads")
         tap("firered-short.sav")
@@ -142,7 +213,7 @@ class AndroidSmoke(unittest.TestCase):
         tap("OK")
         self.assertTrue(self.read_private("files/test.sav") == old_save, "Invalid file changed the save")
 
-        tap("Import Save")
+        menu_item("Import Save")
         tap("firered-clock.sav")
         tap("Import")
         self.wait_for_saved_bytes(imported)
@@ -152,15 +223,15 @@ class AndroidSmoke(unittest.TestCase):
 
         # Verify that the new core loaded these bytes by forcing another flush.
         self.write_private("files/test.sav", old_save)
-        tap("Save")
+        menu_item("Save progress")
         self.wait_for_saved_bytes(imported)
 
-        tap("Import Save")
+        menu_item("Import Save")
         tap("firered-padded.sav")
         tap("Import")
         self.wait_for_saved_bytes(padded)
 
-        tap("Import Save")
+        menu_item("Import Save")
         tap("firered-unknown.sav")
         tap("Import")
         wait_for_text("Could not import save")

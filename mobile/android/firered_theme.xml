@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="FireRedTheme" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorAccent">#A9351E</item>
+        <item name="android:windowBackground">#F9F5EF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#1C212A</item>
+    </style>
+</resources>

@@ -10,27 +10,31 @@ using its current bridge. No ROM or save data is included in either app.
    `FireRed-Link-Android` and extract `app-standard-debug.apk`. Install it on an
    arm64 or x86-64 Android device with OpenGL ES 3 and Android 6 or newer.
    If Android reports a signing conflict with an earlier build, install
-   `app-preview-debug.apk` from `FireRed-Link-Android-Preview`. It runs alongside
-   the original app and uses its own ROM and save storage.
+   `app-modern-debug.apk` from `FireRed-Link-Android-Modern`. It runs alongside
+   the original and Preview apps and uses its own ROM and save storage.
 2. Join the same Tailscale network as the server. Leave Tailscale connected
    while playing.
 3. Open FireRed Link, tap **Open ROM**, and import the patched GBA file from
    the matching multiplayer kit. Start or continue a game.
-4. Tap **Multiplayer** and connect to **100.70.120.34**, port **8765**. Enter an
+4. Open **Menu → Multiplayer** and connect to **100.70.120.34**, port **8765**. Enter an
    individual trainer name of up to seven letters, numbers, underscores or
    hyphens. Avatar 0 and 1 select the two sprite appearances.
 5. Find each other on the same in-game map. Face an adjacent trainer and press
    **A** to invite them to a single battle or trade.
 
+Slide your thumb across the D-pad to change direction while holding a face
+button. In portrait, the controls sit below the screen. In landscape, the
+direction and action buttons sit on either side of the display.
+
 FireRed Link copies the ROM into app-private storage. Use the in-game Save
-command first, then tap **Save** if you want to flush the cartridge save to
+command first, then tap **Menu → Save progress** if you want to flush the cartridge save to
 storage immediately. The app also periodically flushes the cartridge save.
 
 To transfer progress, download your in-game FireRed `.sav` to your phone.
 The raw save is 131,072 bytes (128 KiB), which some apps display as 131 KB.
 The importer also accepts a FireRed save followed by a 16-byte emulator clock
 footer or blank padding, up to 1 MiB.
-Open the matching ROM in FireRed Link, tap **Import Save**, choose the file
+Open the matching ROM in FireRed Link, tap **Menu → Import Save**, choose the file
 in Android's file picker, and tap **Import** to confirm. The game restarts
 and loads the cartridge save through **Continue**. If you already had
 progress in that copy of the app, it keeps a backup in the app's private

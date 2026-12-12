@@ -5,22 +5,31 @@
  */
 package com.swordfish.libretrodroid
 
+import android.content.res.Configuration
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
+import android.text.TextUtils
 import android.util.AtomicFile
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.MotionEvent
+import android.view.InputDevice
+import android.view.View
 import android.view.SurfaceView
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.swordfish.libretrodroid.session.LibretroDroidSession
@@ -51,7 +60,10 @@ class SampleActivity : AppCompatActivity() {
     private val settings by lazy { getSharedPreferences("firered", MODE_PRIVATE) }
     private val saveLock = Mutex()
     private lateinit var surface: SurfaceView
-    private lateinit var screen: FrameLayout
+    private lateinit var deck: EmulatorDeck
+    private lateinit var emptyScreen: View
+    private val touchKeys = mutableSetOf<Int>()
+    private val hardwareKeys = mutableSetOf<Int>()
     private lateinit var status: TextView
     private var game: File? = null
     private var autoSave: Job? = null
@@ -96,35 +108,10 @@ class SampleActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         System.loadLibrary("libretrodroid")
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val toolbar = LinearLayout(this)
-        toolbar.addView(button("Open ROM") { if (!swapping) picker.launch(arrayOf("*/*")) })
-        toolbar.addView(button("Multiplayer") { connectionMenu() })
-        toolbar.addView(button("Save") {
-            if (!swapping) lifecycleScope.launch { if (persistSave()) notify("In-game save copied to storage") }
-        })
-        status = TextView(this).apply { text = "Open a FireRed multiplayer ROM" }
-        val saveRow = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(button("Import Save") {
-                if (game == null) notify("Open the patched FireRed ROM first")
-                else if (!swapping) savePicker.launch(arrayOf("*/*"))
-            })
-        }
-        screen = FrameLayout(this)
-        surface = SurfaceView(this).apply { keepScreenOn = true }
-        screen.addView(surface, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-        root.addView(toolbar)
-        root.addView(saveRow)
-        root.addView(screen, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(controlRow("↑" to KeyEvent.KEYCODE_DPAD_UP, "A" to KeyEvent.KEYCODE_BUTTON_A,
-                                "B" to KeyEvent.KEYCODE_BUTTON_B))
-        root.addView(controlRow("←" to KeyEvent.KEYCODE_DPAD_LEFT, "↓" to KeyEvent.KEYCODE_DPAD_DOWN,
-                                "→" to KeyEvent.KEYCODE_DPAD_RIGHT))
-        root.addView(controlRow("L" to KeyEvent.KEYCODE_BUTTON_L1, "Select" to KeyEvent.KEYCODE_BUTTON_SELECT,
-                                "Start" to KeyEvent.KEYCODE_BUTTON_START, "R" to KeyEvent.KEYCODE_BUTTON_R1))
-        setContentView(root)
+        setContentView(buildConsole())
+        window.statusBarColor = ConsoleColors.paper
+        window.navigationBarColor = ConsoleColors.panel
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
         lifecycleScope.launch {
             session.errors.collect {
                 coreFailed = true
@@ -142,7 +129,7 @@ class SampleActivity : AppCompatActivity() {
         autoSave = lifecycleScope.launch {
             var seconds = 0
             while (true) {
-                status.text = if (game == null) "Open a FireRed multiplayer ROM" else netplayStatus()
+                updateStatus()
                 if (++seconds % 5 == 0 && !swapping && !coreFailed) persistSave()
                 delay(1000)
             }
@@ -151,6 +138,7 @@ class SampleActivity : AppCompatActivity() {
 
     override fun onPause() {
         autoSave?.cancel()
+        releaseInput()
         if (game != null && !swapping && !coreFailed) lifecycleScope.launch { persistSave() }
         if (game != null) session.stop()
         suspendNetplay()
@@ -163,22 +151,132 @@ class SampleActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun button(label: String, action: () -> Unit) =
-        Button(this).apply { text = label; setOnClickListener { action() } }
-
-    private fun controlRow(vararg keys: Pair<String, Int>) = LinearLayout(this).apply {
-        gravity = Gravity.CENTER
-        for ((label, code) in keys) {
-            val key = Button(this@SampleActivity).apply { text = label }
-            key.setOnTouchListener { _, event ->
-                if (game != null) when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> session.sendKeyEvent(KeyEvent.ACTION_DOWN, code)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> session.sendKeyEvent(KeyEvent.ACTION_UP, code)
-                }
-                false
-            }
-            addView(key)
+    private fun buildConsole(): LinearLayout {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ConsoleColors.paper)
         }
+        val toolbar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), 0, dp(14), 0)
+        }
+        val title = TextView(this).apply {
+            text = "FireRed Link"
+            setTextColor(ConsoleColors.ink)
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = 19f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        status = TextView(this).apply {
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.END
+            textSize = 12f
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            maxWidth = dp(122)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        toolbar.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        toolbar.addView(status, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
+        toolbar.addView(actionButton("Menu", ConsoleColors.ink, ConsoleColors.white, ::gameMenu),
+                        LinearLayout.LayoutParams(dp(66), dp(44)))
+        root.addView(toolbar, LinearLayout.LayoutParams(-1, dp(60)))
+
+        val display = FrameLayout(this).apply {
+            background = shape(Color.rgb(14, 18, 23), dp(20), ConsoleColors.button)
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+        }
+        surface = SurfaceView(this).apply {
+            keepScreenOn = true
+            contentDescription = "Game screen"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+        display.addView(surface, FrameLayout.LayoutParams(-1, -1))
+        emptyScreen = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.rgb(19, 24, 31))
+            addView(actionButton("Open ROM", ConsoleColors.orange, ConsoleColors.ink, ::chooseRom),
+                    LinearLayout.LayoutParams(dp(124), dp(46)))
+        }
+        display.addView(emptyScreen, FrameLayout.LayoutParams(-1, -1))
+        deck = EmulatorDeck(this, display) { key, held -> updateKey(touchKeys, hardwareKeys, key, held) }
+        root.addView(deck, LinearLayout.LayoutParams(-1, 0, 1f))
+        updateStatus()
+        return root
+    }
+
+    private fun actionButton(label: String, fill: Int, textColor: Int, action: () -> Unit) =
+        TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            setTextColor(textColor)
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = 14f
+            background = RippleDrawable(ColorStateList.valueOf(0x26ffffff), shape(fill, dp(14)), null)
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+
+    private fun updateStatus() {
+        val label = if (game == null) "No ROM" else netplayStatus()
+        if (status.text.toString() == label) return
+        status.text = label
+        val connected = label == "Connected"
+        status.setTextColor(if (connected) Color.rgb(21, 97, 65) else ConsoleColors.muted)
+        status.background = shape(if (connected) Color.rgb(219, 240, 226) else ConsoleColors.boundary, dp(16))
+    }
+
+    private fun chooseRom() {
+        if (!swapping) picker.launch(arrayOf("*/*"))
+    }
+
+    private fun gameMenu() {
+        if (swapping) return
+        val entries = if (game == null) arrayOf("Open ROM", "Multiplayer")
+                      else arrayOf("Open ROM", "Multiplayer", "Import Save", "Save progress")
+        AlertDialog.Builder(this)
+            .setTitle("Game menu")
+            .setItems(entries) { _, option ->
+                when (entries[option]) {
+                    "Open ROM" -> chooseRom()
+                    "Multiplayer" -> connectionMenu()
+                    "Import Save" -> savePicker.launch(arrayOf("*/*"))
+                    "Save progress" -> lifecycleScope.launch {
+                        if (persistSave()) notify("In-game save copied to storage")
+                    }
+                    else -> Unit
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        releaseInput()
+        super.onConfigurationChanged(newConfig)
+        deck.requestLayout()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) releaseInput()
+    }
+
+    private fun updateKey(keys: MutableSet<Int>, otherKeys: Set<Int>, key: Int, held: Boolean) {
+        if (game == null || (held && swapping)) return
+        val changed = if (held) keys.add(key) else keys.remove(key)
+        if (changed && key !in otherKeys) {
+            session.sendKeyEvent(if (held) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP, key)
+        }
+    }
+
+    private fun releaseInput() {
+        if (::deck.isInitialized) deck.release()
+        if (game != null) {
+            for (key in hardwareKeys) session.sendKeyEvent(KeyEvent.ACTION_UP, key)
+        }
+        touchKeys.clear()
+        hardwareKeys.clear()
     }
 
     private fun openGame(rom: File) {
@@ -197,15 +295,20 @@ class SampleActivity : AppCompatActivity() {
             initialSram = sram
         )
         game = rom
+        emptyScreen.visibility = View.GONE
+        updateStatus()
         session.attach(surface)
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) session.start()
     }
 
     private fun closeGame() {
         if (game == null) return
+        releaseInput()
         session.detach()
         session.destroy()
         game = null
+        emptyScreen.visibility = View.VISIBLE
+        updateStatus()
     }
 
     private fun saveFile(rom: File) = AtomicFile(File(filesDir, rom.nameWithoutExtension + ".sav"))
@@ -356,20 +459,33 @@ class SampleActivity : AppCompatActivity() {
     }
 
     private fun connectionMenu() {
-        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 0, 32, 0) }
-        fun field(label: String, initial: String) = EditText(this).apply {
-            hint = label
-            setSingleLine()
-            setText(initial)
-            form.addView(this)
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(4), dp(24), dp(8))
+        }
+        fun field(label: String, initial: String, type: Int = InputType.TYPE_CLASS_TEXT): EditText {
+            val input = EditText(this).apply {
+                inputType = type
+                setSingleLine()
+                setText(initial)
+            }
+            form.addView(TextView(this).apply {
+                text = label
+                setTextColor(ConsoleColors.muted)
+                textSize = 12f
+                input.id = View.generateViewId()
+                labelFor = input.id
+            })
+            form.addView(input, LinearLayout.LayoutParams(-1, dp(48)))
+            return input
         }
         val host = field("Tailscale IPv4", settings.getString("host", "100.70.120.34").orEmpty())
-        val port = field("Port", settings.getInt("port", 8765).toString())
+        val port = field("Port", settings.getInt("port", 8765).toString(), InputType.TYPE_CLASS_NUMBER)
         val name = field("Trainer name", settings.getString("name", "").orEmpty())
-        val gender = field("Avatar 0 or 1", settings.getInt("gender", 0).toString())
+        val gender = field("Avatar 0 or 1", settings.getInt("gender", 0).toString(), InputType.TYPE_CLASS_NUMBER)
         form.addView(TextView(this).apply { text = netplayStatus() })
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Multiplayer").setView(form)
+            .setTitle("Multiplayer").setView(ScrollView(this).apply { addView(form) })
             .setNegativeButton("Close", null)
             .setNeutralButton("Disconnect") { _, _ -> disconnectNetplay() }
             .setPositiveButton("Connect", null).create()
@@ -393,8 +509,9 @@ class SampleActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (game != null && event.source and android.view.InputDevice.SOURCE_GAMEPAD == android.view.InputDevice.SOURCE_GAMEPAD) {
-            session.sendKeyEvent(event.action, event.keyCode)
+        val controller = event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_DPAD)
+        if (game != null && controller && event.action in KeyEvent.ACTION_DOWN..KeyEvent.ACTION_UP) {
+            updateKey(hardwareKeys, touchKeys, event.keyCode, event.action == KeyEvent.ACTION_DOWN)
             return true
         }
         return super.dispatchKeyEvent(event)
