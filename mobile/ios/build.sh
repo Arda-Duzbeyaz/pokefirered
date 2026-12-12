@@ -3,10 +3,10 @@ set -euo pipefail
 out=${1:?Specify a prepared iOS build directory}
 out=$(cd "$out" && pwd)
 cd "$out/delta"
-xcodebuild -workspace Delta.xcworkspace -scheme Delta -configuration Release \
+xcodebuild -quiet -workspace Delta.xcworkspace -scheme Delta -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/derived" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
-    ENABLE_USER_SCRIPT_SANDBOXING=NO build
+    ENABLE_USER_SCRIPT_SANDBOXING=NO DEVELOPMENT_TEAM= build
 app="$out/derived/Build/Products/Release-iphoneos/Delta.app"
 test -x "$app/Delta"
 mkdir -p "$out/ipa/Payload"

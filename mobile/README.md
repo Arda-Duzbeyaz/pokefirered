@@ -90,7 +90,7 @@ container. AltStore signing, iOS local-network permission behavior, launching
 the signed build, and mixed-device battle and trade all require an iPhone.
 Keep the ROM separate from the IPA.
 
-To build on a Mac with Xcode 26, Git LFS and `mogenerator` installed:
+To build on a Mac with Xcode 26 and Git LFS installed:
 
 ```sh
 mobile/prepare.sh ios /tmp/firered-ios

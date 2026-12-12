@@ -5,8 +5,8 @@ on:
       runner:
         description: GitHub-hosted macOS image
         type: choice
-        options: [macos-15, macos-26]
-        default: macos-15
+        options: [macos-15-intel, macos-26-intel, macos-15, macos-26]
+        default: macos-15-intel
   push:
     branches: [multiplayer/ios]
     paths: [mobile/**, .github/workflows/mobile-ios.yml]
@@ -14,17 +14,20 @@ permissions:
   contents: read
 jobs:
   ipa:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 40
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - name: Set up Delta build tools
         run: |
           git lfs install
-          command -v mogenerator || brew install mogenerator
+          # The Delta scheme uses its checked-in model classes. No Homebrew step.
+          if [[ -d /Applications/Xcode_26.3.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
       - name: Prepare pinned Delta and GBA core sources
         run: mobile/prepare.sh ios "$RUNNER_TEMP/mobile"
       - name: Build unsigned iOS application
