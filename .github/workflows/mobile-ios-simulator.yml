@@ -1,0 +1,39 @@
+name: FireRed Link iPhone Simulator
+on:
+  workflow_dispatch:
+  push:
+    branches: [multiplayer/ios]
+    paths:
+      - .github/ios-smoke/**
+      - .github/workflows/mobile-ios-simulator.yml
+      - mobile/ios/*.swift
+      - mobile/ios/*.patch
+      - mobile/common/bridge.*
+      - mobile/prepare.sh
+      - mobile/tests/mixed_cores.py
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare Delta
+        run: |
+          git lfs install
+          if [[ -d /Applications/Xcode_26.3.app/Contents/Developer ]]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          mobile/prepare.sh ios "$RUNNER_TEMP/mobile"
+      - name: Check frame delivery, saving and crossplay in the iPhone Simulator
+        run: .github/ios-smoke/run.sh "$RUNNER_TEMP/mobile"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FireRed-Link-iOS-Menu
+          path: ${{ runner.temp }}/mobile/menu.png
+          if-no-files-found: warn
