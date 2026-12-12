@@ -5,11 +5,17 @@ on:
       runner:
         description: GitHub-hosted macOS image
         type: choice
-        options: [macos-15-intel, macos-26-intel, macos-15, macos-26]
-        default: macos-15-intel
+        options: [xcode-27, macos-15-intel, macos-26-intel, macos-15, macos-26]
+        default: xcode-27
   push:
     branches: [multiplayer/ios]
-    paths: [mobile/**, .github/workflows/mobile-ios.yml]
+    paths:
+      - mobile/common/**
+      - mobile/ios/**
+      - mobile/tests/**
+      - mobile/prepare.sh
+      - .github/workflows/mobile-ios.yml
+      - '!mobile/**/*.md'
 permissions:
   contents: read
 jobs:
@@ -18,13 +24,22 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Get the bridge shipped with FireRed Link Android
+        uses: actions/checkout@v4
+        with:
+          ref: abb7702cbbcd4d72a216b38fff4accbd8e601d05
+          path: android-source
+          sparse-checkout: mobile/common
+          persist-credentials: false
       - name: Test server, desktop and mobile bridges with both GBA cores
+        env:
+          ANDROID_BRIDGE_DIR: ${{ github.workspace }}/android-source/mobile/common
         run: |
           python3 -m unittest discover -s netplay -q
           mobile/prepare.sh core-tests "$RUNNER_TEMP/cores"
           mobile/tests/run.sh "$RUNNER_TEMP/cores" --mixed-cores
   ipa:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -32,8 +47,9 @@ jobs:
         run: |
           git lfs install
           # The Delta scheme uses its checked-in model classes. No Homebrew step.
-          if [[ -d /Applications/Xcode_26.3.app/Contents/Developer ]]; then
-            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          # Delta 2.0.2 references SDK 27.2 APIs even on older deployment targets.
+          if [[ -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
             echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           fi
           xcodebuild -version

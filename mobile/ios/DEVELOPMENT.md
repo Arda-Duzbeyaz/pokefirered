@@ -22,3 +22,17 @@
   VBA-M and mGBA, using both emulators' real work RAM with synthetic link data.
   That checks transport and memory access only. It cannot verify iOS UI,
   physical networking or complete battles and trades in FireRed.
+
+* `2965256` passed all 69 Linux checks in [Actions](https://github.com/Arda-Duzbeyaz/pokefirered/actions/runs/49015945706).
+  `fa5d69a` added a simulator-only host that links the actual Delta GBA
+  framework and SwiftUI menu. Its original 4 KiB test program stays out of
+  the device application.
+* Delta 2.0.2 uses new SDK types in its display, pause and purchase code,
+  including the iOS 27.2 purchase token API. Select Xcode 27.2 on the
+  dedicated runner for the device build. Keep the simulator harness on
+  Intel because it builds only the GBA framework and multiplayer view.
+* Rebuilt Android's original bridge from `abb7702` independently. Five
+  additional Linux checks passed, including Android inviting iOS, 256
+  synthetic lobby frames and 256 native battle frames in both directions,
+  trade handoffs, a desktop client and a 33-second foreground pause without
+  changing emulated RAM or losing the player ID. Pin this test in CI.
