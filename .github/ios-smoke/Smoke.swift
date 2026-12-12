@@ -48,6 +48,17 @@ struct Smoke: App {
 
     @MainActor func run() async throws {
         let port = Int(ProcessInfo.processInfo.environment["WORLD_PORT"]!)!
+        try require(WorldEndpoint("100.64.0.1")?.port == 8765, "Incorrect default port")
+        try require(WorldEndpoint("100.64.0.1:1")?.port == 1, "Rejected minimum port")
+        try require(WorldEndpoint("100.64.0.1:65535")?.port == 65535, "Rejected maximum port")
+        for input in ["", "256.1.2.3", "100.64.0.1:", "100.64.0.1:0",
+                      "100.64.0.1:65536", "100.64.0.1:+8765", "100.64.0.1:8765:1"] {
+            try require(WorldEndpoint(input) == nil, "Accepted invalid endpoint \(input)")
+        }
+        guard let endpoint = WorldEndpoint(" 127.0.0.1:\(port)\n") else {
+            throw NSError(domain: "Smoke", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Could not parse pasted endpoint"])
+        }
         let core = GBA.core.emulatorBridge
         let output = Video()
         core.videoRenderer = output
@@ -78,7 +89,7 @@ struct Smoke: App {
             }
             try require(false, "No desktop peer. \(GBAEmulatorBridge.fireRedStatus())")
         }
-        try require(GBAEmulatorBridge.configureFireRed(host: "127.0.0.1", port: port,
+        try require(GBAEmulatorBridge.configureFireRed(host: endpoint.host, port: Int(endpoint.port),
                                                       trainer: "IOS", avatar: 0), "Cannot configure")
         try await waitForDesktop()
         core.pause()

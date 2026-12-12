@@ -78,11 +78,36 @@ its original VBA-M GBA core. It uses the same embedded bridge as Android.
 2. Use AltStore Classic installed with AltServer. In **My Apps**, tap **+**,
    then select the downloaded IPA. AltStore signs the IPA using your Apple
    account. Keep AltStore's normal signing and refresh setup available.
-3. Join your server's Tailscale network. Import the matching patched GBA file
-   into Delta and launch it. Open the emulator pause menu and select
-   **Multiplayer**. Connect to **100.70.120.34:8765**, then resume the game.
-4. For offline play, select **Disconnect**. Delta keeps its usual in-game
+3. Connect [Tailscale on the iPhone](https://tailscale.com/docs/install/ios)
+   with access to the host PC. If your friend uses a separate tailnet, the
+   host can [share the PC](https://tailscale.com/docs/features/sharing) with them.
+4. Import the matching patched GBA file into Delta and launch it. Open the
+   emulator pause menu and select **Multiplayer**. Paste the host's
+   `IPv4:port` into **Tailscale address**, tap **Test connection**, then use
+   **Connect & Resume**. The port defaults to 8765 when you enter only an
+   IPv4 address. If iOS asks for Local Network access, tap **Allow**.
+5. For offline play, select **Disconnect**. Delta keeps its usual in-game
    cartridge saves. Loading a save-state ends a live link.
+
+### Host the world on Windows
+
+Connect Tailscale on the host PC and run this from the iOS branch checkout.
+If you're using an older Windows kit, first copy the updated
+[`start-server.ps1`](../netplay/start-server.ps1) into its `netplay` folder.
+
+```powershell
+.\netplay\start-server.bat -Tailscale
+```
+
+The launcher displays an address such as `100.x.y.z:8765` to share with
+players. It listens on the PC's Tailscale IPv4 address. Keep the PC awake and the
+launcher open while playing. Windows Firewall and the tailnet policy must allow
+TCP 8765 from the iPhone, or the port selected with `-Port`. Use the same
+Tailscale IP in the PC player's `-WorldHost` setting, including when playing
+on the host PC. The emulator's GDB address stays at `127.0.0.1`.
+
+**Test connection** checks that the TCP port is reachable. The multiplayer
+status and player count confirm that the game joined the world.
 
 The build disables the upstream signing entitlements for the sideloaded
 variant. The fork does not use the upstream Apple team or its CloudKit

@@ -106,6 +106,10 @@ own computer, with both bridges pointing at the host's world server. Leave
 both mGBA GDB servers on `127.0.0.1`. The only port that needs to be reachable
 from the other computer is the world server's TCP port.
 
+For a Windows host on Tailscale, run `netplay\start-server.bat -Tailscale`
+and give players the Tailscale address it prints. See the
+[mobile setup](../mobile/README.md#host-the-world-on-windows) for iPhone steps.
+
 For a direct connection, use a DNS name that points to the server and a TLS
 certificate valid for that name. The remote player must be able to reach the
 server's TCP port through the host firewall and router. Give the other player

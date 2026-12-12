@@ -3,6 +3,25 @@ import SwiftUI
 import Network
 import GBADeltaCore
 
+struct WorldEndpoint {
+    let host: String
+    let address: IPv4Address
+    let port: UInt16
+
+    init?(_ input: String) {
+        let parts = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count), let first = parts.first,
+              let address = IPv4Address(String(first)) else { return nil }
+        let portText = parts.count == 2 ? parts[1] : "8765"
+        guard portText.utf8.allSatisfy({ (48...57).contains($0) }),
+              let port = UInt16(portText), port > 0 else { return nil }
+        self.host = String(first)
+        self.address = address
+        self.port = port
+    }
+}
+
 /// A TCP check never sends a hello or creates a second trainer on the server.
 @MainActor
 private final class ServerCheck: ObservableObject {
@@ -24,11 +43,10 @@ private final class ServerCheck: ObservableObject {
         message = result
     }
 
-    func test(host: String, port: UInt16) {
+    func test(_ endpoint: WorldEndpoint) {
         cancel()
-        guard let address = IPv4Address(host), let endpoint = NWEndpoint.Port(rawValue: port),
-              port != 0 else { return }
-        let probe = NWConnection(host: .ipv4(address), port: endpoint, using: .tcp)
+        guard let port = NWEndpoint.Port(rawValue: endpoint.port) else { return }
+        let probe = NWConnection(host: .ipv4(endpoint.address), port: port, using: .tcp)
         connection = probe
         running = true
         probe.stateUpdateHandler = { [weak self, weak probe] state in
@@ -55,8 +73,7 @@ private final class ServerCheck: ObservableObject {
 struct FireRedConnectionView: View {
     private let close: (Bool) -> Void
     @StateObject private var probe = ServerCheck()
-    @State private var host = UserDefaults.standard.string(forKey: "FireRedHost") ?? "100.70.120.34"
-    @State private var port = UserDefaults.standard.string(forKey: "FireRedPort") ?? "8765"
+    @State private var server = FireRedConnectionView.savedServer
     @State private var name = UserDefaults.standard.string(forKey: "FireRedTrainer") ?? ""
     @State private var avatar = UserDefaults.standard.string(forKey: "FireRedAvatar") == "1" ? 1 : 0
     @State private var status = GBAEmulatorBridge.fireRedStatus()
@@ -67,8 +84,16 @@ struct FireRedConnectionView: View {
         self.close = close
     }
 
+    private static var savedServer: String {
+        let settings = UserDefaults.standard
+        let host = settings.string(forKey: "FireRedHost") ?? "100.70.120.34"
+        let port = settings.string(forKey: "FireRedPort") ?? "8765"
+        return "\(host):\(port)"
+    }
+
     private var trainer: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var validEndpoint: Bool { IPv4Address(host) != nil && (UInt16(port) ?? 0) > 0 }
+    private var endpoint: WorldEndpoint? { WorldEndpoint(server) }
+    private var canJoin: Bool { validTrainer && endpoint != nil }
     private var validTrainer: Bool {
         (1...7).contains(trainer.utf8.count) && trainer.allSatisfy {
             $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-")
@@ -114,17 +139,16 @@ struct FireRedConnectionView: View {
                     Text("Use 1–7 letters, numbers, underscores or hyphens.")
                 }
 
-                Section("World server") {
-                    LabeledContent("Tailscale IP") {
-                        TextField("IPv4 address", text: $host).keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    LabeledContent("Port") {
-                        TextField("Port", text: $port).keyboardType(.numberPad)
+                Section {
+                    LabeledContent("Tailscale address") {
+                        TextField("IPv4 address[:port]", text: $server)
+                            .keyboardType(.numbersAndPunctuation)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
                             .multilineTextAlignment(.trailing)
                     }
                     Button {
-                        if let number = UInt16(port) { probe.test(host: host, port: number) }
+                        if let endpoint { probe.test(endpoint) }
                     } label: {
                         HStack {
                             Label("Test connection", systemImage: "network")
@@ -132,19 +156,23 @@ struct FireRedConnectionView: View {
                             if probe.running { ProgressView() }
                         }
                     }
-                    .disabled(!validEndpoint || probe.running)
-                    if !validEndpoint {
-                        Text("Enter an IPv4 address and port from 1 to 65535.").foregroundStyle(.red)
+                    .disabled(endpoint == nil || probe.running)
+                    if endpoint == nil {
+                        Text("Enter an IPv4 address with an optional port from 1 to 65535.").foregroundStyle(.red)
                     } else if let result = probe.message {
                         Text(result).font(.footnote)
                     }
+                } header: {
+                    Text("World server")
+                } footer: {
+                    Text("Paste the address shown on the host PC. The default port is 8765.")
                 }
 
                 Section {
                     if let error { Text(error).foregroundStyle(.red) }
                     if peers < 0 {
                         Button("Connect & Resume", action: join)
-                            .disabled(!validTrainer || !validEndpoint)
+                            .disabled(!canJoin)
                     } else {
                         Button("Resume game") { close(true) }
                     }
@@ -171,12 +199,11 @@ struct FireRedConnectionView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { close(false) } }
                 if peers < 0 {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Connect", action: join).disabled(!validTrainer || !validEndpoint)
+                        Button("Connect", action: join).disabled(!canJoin)
                     }
                 }
             }
-            .onChange(of: host) { _, _ in probe.cancel() }
-            .onChange(of: port) { _, _ in probe.cancel() }
+            .onChange(of: server) { _, _ in probe.cancel() }
             .onDisappear { probe.cancel() }
             .task {
                 while !Task.isCancelled {
@@ -193,15 +220,16 @@ struct FireRedConnectionView: View {
     }
 
     private func join() {
-        guard validEndpoint, validTrainer, let number = Int(port),
-              GBAEmulatorBridge.configureFireRed(host: host, port: number, trainer: trainer, avatar: avatar)
+        guard let endpoint, validTrainer,
+              GBAEmulatorBridge.configureFireRed(host: endpoint.host, port: Int(endpoint.port),
+                                                 trainer: trainer, avatar: avatar)
         else {
             error = "Couldn’t start multiplayer. Check the details and available storage."
             return
         }
         let settings = UserDefaults.standard
-        settings.set(host, forKey: "FireRedHost")
-        settings.set(port, forKey: "FireRedPort")
+        settings.set(endpoint.host, forKey: "FireRedHost")
+        settings.set(String(endpoint.port), forKey: "FireRedPort")
         settings.set(trainer, forKey: "FireRedTrainer")
         settings.set(String(avatar), forKey: "FireRedAvatar")
         probe.cancel()
