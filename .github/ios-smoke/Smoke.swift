@@ -15,6 +15,7 @@ private final class Video: NSObject, VideoRendering {
 @main
 struct Smoke: App {
     private let documents = URL.documentsDirectory
+    @State private var started = false
 
     init() {
         UserDefaults.standard.set("IOS", forKey: "FireRedTrainer")
@@ -26,6 +27,8 @@ struct Smoke: App {
         WindowGroup {
             FireRedConnectionView { _ in }
                 .task {
+                    guard !started else { return }
+                    started = true
                     do {
                         try await run()
                         try report("PASS")
@@ -47,6 +50,14 @@ struct Smoke: App {
     }
 
     @MainActor func run() async throws {
+        var events: [String] = []
+        func trace(_ event: String) {
+            events.append("\(Date().timeIntervalSince1970) \(event) \(GBAEmulatorBridge.fireRedStatus())")
+        }
+        defer {
+            try? events.joined(separator: "\n").write(to: documents.appendingPathComponent("trace"),
+                                                       atomically: true, encoding: .utf8)
+        }
         let port = Int(ProcessInfo.processInfo.environment["WORLD_PORT"]!)!
         try require(WorldEndpoint("100.64.0.1")?.port == 8765, "Incorrect default port")
         try require(WorldEndpoint("100.64.0.1:1")?.port == 1, "Rejected minimum port")
@@ -81,9 +92,15 @@ struct Smoke: App {
             // The Delta core maps EWRAM after the 32 KiB of internal RAM.
             core.readMemory?(at: 0x8000 + 0x397e8 + 33, size: 1)?.first
         }
-        func waitForDesktop() async throws {
+        func waitForDesktop(_ stage: String) async throws {
+            var previousStatus = ""
             for _ in 0..<500 {
                 core.runFrame(processVideo: true)
+                let status = GBAEmulatorBridge.fireRedStatus()
+                if status != previousStatus {
+                    trace(stage)
+                    previousStatus = status
+                }
                 if GBAEmulatorBridge.fireRedPeerCount() == 1 && peerX() == 12 { return }
                 try await Task.sleep(for: .milliseconds(20))
             }
@@ -91,18 +108,21 @@ struct Smoke: App {
         }
         try require(GBAEmulatorBridge.configureFireRed(host: endpoint.host, port: Int(endpoint.port),
                                                       trainer: "IOS", avatar: 0), "Cannot configure")
-        try await waitForDesktop()
+        try await waitForDesktop("joining")
         core.pause()
+        trace("paused")
         try report("MENU")
         for _ in 0..<16 {
             GBAEmulatorBridge.serviceFireRedMenu()
+            try require(GBAEmulatorBridge.fireRedPeerCount() == 1, "Menu dropped session")
             try await Task.sleep(for: .milliseconds(500))
         }
-        try require(GBAEmulatorBridge.fireRedPeerCount() == 1, "Menu dropped session")
-        core.resume()
+        trace("suspending")
         GBAEmulatorBridge.suspendFireRed()
         try require(GBAEmulatorBridge.fireRedPeerCount() == -1, "Session still open")
-        try await waitForDesktop()
+        core.resume()
+        try await waitForDesktop("resuming")
+        trace("disconnecting")
         GBAEmulatorBridge.disconnectFireRed()
         core.runFrame(processVideo: true)
         try require(peerX() == 0 && GBAEmulatorBridge.fireRedStatus() == "Offline", "Stale peer")

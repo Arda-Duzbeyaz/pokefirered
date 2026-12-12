@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "netplay"))
@@ -52,6 +53,9 @@ async def keep_desktop_online(desktop):
 
 async def run(device, screen, directory):
     folder = Path(await asyncio.to_thread(sim, "get_app_container", device, APP_ID, "data"))
+    documents = folder / "Documents"
+    result = documents / "result"
+    trace = documents / "trace"
     server = WorldServer(directory / "world.db")
     host, port = await server.start(port=0)
     desktop = WorldConnection(host, port, "kanto", "PC", 0, directory / "pc.json")
@@ -60,7 +64,6 @@ async def run(device, screen, directory):
         await asyncio.to_thread(desktop.connect, (1, 0, 3, 1, 37, 12, 15, 1, 0))
         keepalive = asyncio.create_task(keep_desktop_online(desktop))
         os.environ["SIMCTL_CHILD_WORLD_PORT"] = str(port)
-        result = folder / "Documents" / "result"
         print(await asyncio.to_thread(sim, "launch", device, APP_ID))
         online = []
         departures = 0
@@ -70,9 +73,12 @@ async def run(device, screen, directory):
             for message in desktop.poll():
                 if message["type"] == "player_joined":
                     assert message["player"]["x"] == 11, message["type"]
-                    online.append(message["player"]["playerId"])
+                    player_id = message["player"]["playerId"]
+                    online.append(player_id)
+                    print(f"{time.time():.3f} joined {player_id}", flush=True)
                 if message["type"] == "player_left":
                     departures += 1
+                    print(f"{time.time():.3f} left {message['playerId']}", flush=True)
             status = result.read_text() if result.exists() else ""
             if status == "MENU" and not screen.exists():
                 await asyncio.sleep(1.5)
@@ -89,6 +95,8 @@ async def run(device, screen, directory):
             await asyncio.sleep(.25)
         raise TimeoutError(f"Simulator status {status!r}. Joins {len(online)}, departures {departures}")
     finally:
+        if trace.exists():
+            print(trace.read_text(), flush=True)
         if keepalive is not None:
             keepalive.cancel()
             await asyncio.gather(keepalive, return_exceptions=True)
