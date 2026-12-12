@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   simulator:
-    runs-on: macos-15-intel
+    runs-on: xcode-27
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -25,8 +25,8 @@ jobs:
       - name: Prepare Delta
         run: |
           git lfs install
-          if [[ -d /Applications/Xcode_26.3.app/Contents/Developer ]]; then
-            echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+          if [[ -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
           fi
           mobile/prepare.sh ios "$RUNNER_TEMP/mobile"
       - name: Check frame delivery, saving and crossplay in the iPhone Simulator

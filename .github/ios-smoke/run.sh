@@ -5,7 +5,10 @@ out=${1:?Specify a prepared Delta directory}
 sim=.github/ios-smoke
 app="$out/Smoke.app"
 arch=$(uname -m)
+xcodebuild -version
+echo "Starting CoreSimulator on $arch"
 device=$(python3 "$sim/driver.py" device)
+echo "Building the simulator framework for $device"
 trap 'xcrun simctl shutdown "$device" || true' EXIT
 xcrun simctl boot "$device"
 xcodebuild -quiet -project "$out/delta/Cores/GBADeltaCore/GBADeltaCore.xcodeproj" \

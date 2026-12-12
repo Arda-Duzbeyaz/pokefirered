@@ -40,8 +40,8 @@ def make_app(app):
     }))
 
 
-def sim(*args):
-    return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=60).strip()
+def sim(*args, timeout=60):
+    return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
 
 
 async def run(device, screen, directory):
@@ -86,7 +86,8 @@ if __name__ == "__main__":
     if sys.argv[1] == "bundle":
         make_app(Path(sys.argv[2]))
     elif sys.argv[1] == "device":
-        devices = json.loads(sim("list", "devices", "available", "-j"))["devices"]
+        # First CoreSimulator startup mounts the runtime images on a fresh Mac.
+        devices = json.loads(sim("list", "devices", "available", "-j", timeout=240))["devices"]
         matches = [(int(k.split("iOS-")[1].split("-")[0]), d["udid"])
                    for k, values in devices.items() if "iOS-" in k
                    for d in values if d["name"].startswith("iPhone") and d["state"] == "Shutdown"]
