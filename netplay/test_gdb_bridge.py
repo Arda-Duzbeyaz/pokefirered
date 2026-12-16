@@ -804,6 +804,21 @@ class GDBBridgeTests(unittest.TestCase):
         self.assertEqual(PLAYER_STATE.unpack_from(gdb.data, 40)[0], 0)
         self.assertEqual(PLAYER_STATE.unpack_from(gdb.data, 52)[0], 0)
 
+        roster = base + len(gdb.data)
+        gdb.data.extend(struct.pack("<IHH", 0x54534F52, 1, 420) + bytes(380) + b"!" * 32)
+        view = b"\x02" + bytes(27)
+        peers = {f"p{i:02}": {"playerId": f"p{i:02}", "x": i, "name": f"N{i}", "colour": i}
+                 for i in range(19)}
+        peers["p18"]["battleView"] = view.hex()
+        target = player_hash("p18")
+        slots = publish_remote_states(gdb, base, peers, "local", {}, roster, target)
+        self.assertEqual(len(slots), 19)
+        self.assertEqual(gdb.data[roster - base + 8], 20)
+        self.assertEqual(gdb.data[roster - base + 192 + 5], 18)
+        self.assertEqual(gdb.data[-72:-64], struct.pack("<7sB", b"N18", 18 | 128))
+        self.assertEqual(gdb.data[-64:-32], struct.pack("<I", target) + view)
+        self.assertEqual(gdb.data[-32:], b"!" * 32)
+
     def test_gdb_remote_supports_no_ack_mode_without_sending_ack(self):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))

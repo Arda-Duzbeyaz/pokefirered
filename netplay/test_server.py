@@ -49,34 +49,23 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         await writer.drain()
         return reader, writer, await read_message(reader)
 
-    async def test_four_players_can_join_and_fifth_is_rejected(self):
-        first = await self.connect("ASH")
-        second = await self.connect("MISTY")
-        await read_message(first[0])  # player_joined for MISTY
-        third = await self.connect("BROCK")
-        await read_message(first[0])  # player_joined for BROCK
-        await read_message(second[0])  # player_joined for BROCK
-        fourth = await self.connect("TRACE")
-        await read_message(first[0])  # player_joined for TRACE
-        await read_message(second[0])  # player_joined for TRACE
-        await read_message(third[0])  # player_joined for TRACE
-
-        self.assertEqual(first[2]["type"], "welcome")
-        self.assertEqual(second[2]["type"], "welcome")
-        self.assertEqual(third[2]["type"], "welcome")
-        self.assertEqual(fourth[2]["type"], "welcome")
-        self.assertEqual(len(fourth[2]["players"]), 4)
-        self.assertEqual(fourth[2]["maxPlayers"], 4)
-
-        fifth = await self.connect("LANCE")
-        self.assertEqual(fifth[2]["type"], "error")
-        self.assertEqual(fifth[2]["code"], "world_full")
+    async def test_twenty_players_have_distinct_colours_and_reject_an_extra_player(self):
+        peers = [await self.connect(f"USER{i}") for i in range(20)]
+        welcome = peers[-1][2]
+        self.assertEqual(welcome["maxPlayers"], 20)
+        self.assertEqual({p["colour"] for p in welcome["players"]}, set(range(20)))
+        self.assertEqual((await self.connect("EXTRA"))[2]["code"], "world_full")
+        peers[0][1].close()
+        await peers[0][1].wait_closed()
+        while (await read_message(peers[-1][0]))["type"] != "player_left":
+            pass
+        replacement = (await self.connect("NEW"))[2]
+        self.assertEqual({p["colour"] for p in replacement["players"]}, set(range(20)))
 
     async def test_duplicate_resume_is_reported_as_already_online_when_world_is_full(self):
         first = await self.connect("ASH")
-        await self.connect("MISTY")
-        await self.connect("BROCK")
-        await self.connect("TRACE")
+        for i in range(19):
+            await self.connect(f"P{i}")
 
         duplicate = await self.connect("ASH", first[2]["playerId"], first[2]["resumeToken"])
         self.assertEqual(duplicate[2]["type"], "error")
@@ -199,6 +188,29 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
     async def direct_message(self, client, **message):
         client[1].write(json.dumps(message).encode() + b'\n')
         await client[1].drain()
+
+    async def test_spectators_receive_one_live_feed_outside_the_cable_link(self):
+        first = await self.connect("RED")
+        second = await self.connect("BLUE")
+        await read_message(first[0])
+        spectator = await self.connect("ORÇUN")
+        self.assertEqual(next(p["tag"] for p in spectator[2]["players"] if p["name"] == "ORÇUN"), "ORCUN")
+        for player in first, second:
+            await read_message(player[0])
+        await self._join_link_session(first, second, 0x2211)
+        frame = "020300ff" + "19005500234a" + "8f0022002364" + "00" * 12
+        await self.direct_message(first, type="battle_view", data=frame)
+        message = await read_message(spectator[0])
+        self.assertEqual(message["type"], "player_state")
+        self.assertEqual(message["player"]["battleView"], frame[:6] + "02" + frame[8:])
+        self.assertNotIn(spectator[2]["playerId"], self.server.player_link_sessions)
+        await self.direct_message(first, type="battle_view", data="")
+        self.assertEqual((await read_message(spectator[0]))["player"]["battleView"], "")
+
+    async def test_bad_battle_frame_is_rejected(self):
+        client = await self.connect("BAD")
+        await self.direct_message(client, type="battle_view", data="ff" * 28)
+        self.assertEqual((await read_message(client[0]))["code"], "invalid_battle_view")
 
     async def test_overworld_invite_pairs_only_the_two_consented_trainers(self):
         first = await self.connect("RED", position=(1, 37, 11, 15))

@@ -1,4 +1,5 @@
 #include "global.h"
+#include "netplay.h"
 #include "gflib.h"
 #include "battle.h"
 #include "battle_bg.h"
@@ -955,8 +956,10 @@ void InitLinkBattleVsScreen(u8 taskId)
 
         if (gTasks[taskId].data[2] != 0)
         {
-            gTasks[taskId].data[2] -= 2;
-            gTasks[taskId].data[1] += 2;
+            // Both step sizes divide the 90-degree slide exactly.
+            s16 step = !gTasks[taskId].data[5] && Netplay_LinkCanStart() ? 6 : 2;
+            gTasks[taskId].data[2] -= step;
+            gTasks[taskId].data[1] += step;
         }
         else
         {

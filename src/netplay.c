@@ -1,4 +1,14 @@
 #include "global.h"
+#include "gflib.h"
+#include "battle.h"
+#include "characters.h"
+#include "data.h"
+#include "event_object_lock.h"
+#include "graphics.h"
+#include "new_menu_helpers.h"
+#include "menu.h"
+#include "pokemon_icon.h"
+#include "constants/moves.h"
 #include "cable_club.h"
 #include "event_data.h"
 #include "field_message_box.h"
@@ -16,6 +26,8 @@
 EWRAM_DATA volatile struct NetplayMailbox gNetplayMailbox;
 EWRAM_DATA volatile struct NetplayLinkMailbox gNetplayLinkMailbox;
 EWRAM_DATA volatile struct NetplayDirectMailbox gNetplayDirectMailbox;
+EWRAM_DATA volatile struct NetplayRoster gNetplayRoster;
+typedef char NetplayRosterSizeMustBe420Bytes[(sizeof(struct NetplayRoster) == 420) ? 1 : -1];
 typedef char NetplayMailboxSizeMustBe64Bytes[(sizeof(struct NetplayMailbox) == 64) ? 1 : -1];
 typedef char NetplayLinkMailboxSizeMustBe1320Bytes[(sizeof(struct NetplayLinkMailbox) == 1320) ? 1 : -1];
 typedef char NetplayLinkTxPacketSizeMustBe16Bytes[(sizeof(struct NetplayLinkTxPacket) == 16) ? 1 : -1];
@@ -49,7 +61,12 @@ static const u8 sText_InvitationEnded[] = _("The invitation ended.");
 static const u8 sText_DirectPartyUnavailable[] = _("Your party isn't ready for that.");
 static u32 sLastRemoteSequence;
 static struct NetplayPlayerState sLastPublishedState;
-static struct NetplayPlayerState sRemotePlayers[NETPLAY_REMOTE_PLAYER_COUNT];
+static EWRAM_DATA struct NetplayPlayerState sRemotePlayers[NETPLAY_REMOTE_PLAYER_COUNT];
+static EWRAM_DATA struct NetplayLabel sLabels[NETPLAY_REMOTE_PLAYER_COUNT];
+static EWRAM_DATA struct NetplayBattleView sRemoteBattle;
+static u32 sWatchedPlayer;
+static u16 sViewRevision;
+static u8 sOnline;
 
 #define NETPLAY_BRIDGE_HEARTBEAT_TIMEOUT_FRAMES 120
 #define NETPLAY_AVATAR_SPAWN_DELAY_FRAMES 60
@@ -94,7 +111,6 @@ static void WritePlayerState(
 
 void Netplay_Init(void)
 {
-    u8 i;
 
     /* The EWRAM linker segment is NOLOAD. Initialise the avatar slots here. */
     Overworld_ResetNetplayTrainerTracking();
@@ -105,11 +121,14 @@ void Netplay_Init(void)
     gNetplayMailbox.localSequence = 0;
     gNetplayMailbox.remoteSequence = 0;
     memset((void *)&gNetplayMailbox.local, 0, sizeof(gNetplayMailbox.local));
-    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
-    {
-        memset(&sRemotePlayers[i], 0, sizeof(sRemotePlayers[i]));
-        memset((void *)&gNetplayMailbox.remote[i], 0, sizeof(gNetplayMailbox.remote[i]));
-    }
+    memset((void *)gNetplayMailbox.remote, 0, sizeof(gNetplayMailbox.remote));
+    memset((void *)&gNetplayRoster, 0, sizeof(gNetplayRoster));
+    gNetplayRoster.version = 1;
+    gNetplayRoster.size = sizeof(gNetplayRoster);
+    memset(sRemotePlayers, 0, sizeof(sRemotePlayers));
+    memset(sLabels, 0, sizeof(sLabels));
+    sWatchedPlayer = 0;
+    sOnline = 0;
     memset(&sLastPublishedState, 0, sizeof(sLastPublishedState));
     sLastRemoteSequence = 0;
     sNetplayBridgeHeartbeatSeen = FALSE;
@@ -145,6 +164,7 @@ void Netplay_Init(void)
     sDirectEventSequence = 0;
     sDirectWaitFrames = 0;
 
+    gNetplayRoster.magic = NETPLAY_ROSTER_MAGIC;
     /* Publish both signatures last so the desktop bridge never sees a half-init. */
     gNetplayLinkMailbox.magic = NETPLAY_LINK_MAILBOX_MAGIC;
     gNetplayMailbox.magic = NETPLAY_MAILBOX_MAGIC;
@@ -373,6 +393,10 @@ static void PublishLocalPlayerState(void)
 static void ReadRemotePlayerStates(void)
 {
     struct NetplayPlayerState snapshot[NETPLAY_REMOTE_PLAYER_COUNT];
+    struct NetplayLabel labels[NETPLAY_REMOTE_PLAYER_COUNT];
+    struct NetplayBattleView view;
+    u32 watched;
+    u8 online;
     u32 sequenceBefore, sequenceAfter;
     u8 i;
 
@@ -380,16 +404,37 @@ static void ReadRemotePlayerStates(void)
     if ((sequenceBefore & 1) || sequenceBefore == sLastRemoteSequence)
         return;
 
+    online = gNetplayRoster.online;
+    watched = gNetplayRoster.watchedPlayer;
+    view = gNetplayRoster.remoteBattle;
     for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
-        CopyPlayerState(&gNetplayMailbox.remote[i], &snapshot[i]);
+    {
+        labels[i] = gNetplayRoster.labels[i];
+        if (i < NETPLAY_LEGACY_SLOTS)
+            CopyPlayerState(&gNetplayMailbox.remote[i], &snapshot[i]);
+        else
+            CopyPlayerState(&gNetplayRoster.extra[i - NETPLAY_LEGACY_SLOTS], &snapshot[i]);
+    }
 
     sequenceAfter = gNetplayMailbox.remoteSequence;
     if (sequenceBefore != sequenceAfter || (sequenceAfter & 1))
         return;
 
-    for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
-        sRemotePlayers[i] = snapshot[i];
+    if (sWatchedPlayer != watched || memcmp(&sRemoteBattle, &view, sizeof(view)) != 0)
+    {
+        sViewRevision++;
+        sWatchedPlayer = watched;
+        sRemoteBattle = view;
+    }
+    sOnline = online <= NETPLAY_REMOTE_PLAYER_COUNT + 1 ? online : 0;
+    memcpy(sRemotePlayers, snapshot, sizeof(snapshot));
+    memcpy(sLabels, labels, sizeof(labels));
     sLastRemoteSequence = sequenceAfter;
+}
+
+const struct NetplayLabel *Netplay_GetLabel(u8 slot)
+{
+    return &sLabels[slot];
 }
 
 static void UpdateBridgeLiveness(void)
@@ -452,11 +497,11 @@ static void UpdateRemotePlayerSprites(void)
         || !gObjectEvents[gPlayerAvatar.objectEventId].active
         || gObjectEvents[gPlayerAvatar.objectEventId].spriteId >= MAX_SPRITES)
     {
-        for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
-            Overworld_RemoveNetplayTrainer(i);
+        Overworld_ResetNetplayTrainerTracking();
         return;
     }
 
+    Overworld_SetNetplayCount(sOnline);
     localMapGroup = (u8)gSaveBlock1Ptr->location.mapGroup;
     localMapNum = (u8)gSaveBlock1Ptr->location.mapNum;
 
@@ -641,7 +686,254 @@ void Netplay_Update(void)
         }
     }
 
+    gNetplayRoster.localBattle.count = 0;
     PublishLocalPlayerState();
     ReadRemotePlayerStates();
     UpdateRemotePlayerSprites();
+}
+
+// Public battle information only. No selected commands, party buffers,
+// held items, save data or RNG state ever enter the spectator channel.
+void Netplay_PublishBattle(void)
+{
+    struct NetplayBattleView view = {0};
+    u8 i;
+
+    if (!sNetplayInitialized || !gNetplayMailbox.local.active
+     || (gBattlersCount != 2 && gBattlersCount != 4)
+     || (gBattleTypeFlags & (BATTLE_TYPE_SAFARI | BATTLE_TYPE_OLD_MAN_TUTORIAL | BATTLE_TYPE_POKEDUDE)))
+        return;
+
+    view.turn = gBattleResults.battleTurnCounter < 255 ? gBattleResults.battleTurnCounter + 1 : 255;
+    view.outcome = gBattleOutcome;
+    for (i = 0; i < gBattlersCount; i++)
+    {
+        const struct BattlePokemon *mon = &gBattleMons[i];
+        struct NetplayBattler *shown;
+        if (gBattlerPositions[i] >= gBattlersCount || (gAbsentBattlerFlags & (1 << i))
+         || !mon->maxHP || !mon->species || mon->species >= SPECIES_EGG)
+            continue;
+        shown = &view.mons[gBattlerPositions[i]];
+        shown->species = mon->species;
+        shown->level = mon->level;
+        shown->hpPercent = (mon->hp * 100 + mon->maxHP - 1) / mon->maxHP;
+        if (gLastMoves[i] < MOVES_COUNT)
+            shown->move = gLastMoves[i];
+    }
+    view.count = gBattlersCount;
+    gNetplayRoster.localBattle = view;
+}
+
+#define WATCH_WIDTH 26
+static const struct WindowTemplate sWatchWindow = {
+    .bg = 0, .tilemapLeft = 2, .tilemapTop = 2, .width = WATCH_WIDTH, .height = 15,
+    .paletteNum = 15, .baseBlock = 8,
+};
+static const u8 sWatchNone[] = _("No live battles right now.");
+static const u8 sWatchLoading[] = _("Joining battle...");
+static const u8 sWatchLive[] = _("LIVE");
+static const u8 sWatchVs[] = _("vs");
+static const u8 sWatchTurn[] = _("TURN");
+static const u8 sWatchLevel[] = _("Lv");
+static const u8 sWatchFainted[] = _("Fainted");
+static const u8 sWatchEnd[] = _("FINISHED");
+static const u8 sWatchHelp[] = _("LEFT/RIGHT  Switch      B  Close");
+
+static void WatchText(u8 window, const u8 *text, u8 x, u8 y, u8 ink)
+{
+    u8 colours[] = {1, ink, 3};
+    AddTextPrinterParameterized3(window, FONT_SMALL, x, y, colours, TEXT_SKIP_DRAW, text);
+}
+
+static u8 WatchChar(u8 c)
+{
+    if (c >= 'A' && c <= 'Z') return CHAR_A + c - 'A';
+    if (c >= 'a' && c <= 'z') return CHAR_a + c - 'a';
+    if (c >= '0' && c <= '9') return CHAR_0 + c - '0';
+    if (c == '-') return CHAR_HYPHEN;
+    if (c == '_') return CHAR_UNDERSCORE;
+    return CHAR_SPACE;
+}
+
+// Render the game's own party icons in the text window. Mapping to the menu
+// palette avoids claiming four OBJ palettes or replacing any field sprites.
+static void WatchIcon(u8 window, u16 species, u8 top, u8 size)
+{
+    const u8 *source = GetMonIconPtr(species, 0, FALSE);
+    const u16 *palette = GetValidMonIconPalettePtr(species);
+    u8 *tiles = (u8 *)GetWindowAttribute(window, WINDOW_TILE_DATA);
+    u8 lookup[16], i, j, x, y;
+    for (i = 1; i < 16; i++)
+    {
+        u16 best = 0xFFFF;
+        for (j = 1; j <= 10; j++)
+        {
+            s16 dr = (palette[i] & 31) - (gStandardMenuPalette[j] & 31);
+            s16 dg = ((palette[i] >> 5) & 31) - ((gStandardMenuPalette[j] >> 5) & 31);
+            s16 db = (palette[i] >> 10) - (gStandardMenuPalette[j] >> 10);
+            u16 delta = dr * dr + dg * dg + db * db;
+            if (delta < best)
+            {
+                best = delta;
+                lookup[i] = j;
+            }
+        }
+    }
+    for (y = 0; y < size; y++)
+    {
+        u8 sy = size == 32 ? y : 2 * y;
+        for (x = 0; x < size; x++)
+        {
+            u8 sx = size == 32 ? x : 2 * x;
+            u8 dx = x + (32 - size) / 2;
+            u8 dy = y + top;
+            u8 c = source[(sy / 8 * 4 + sx / 8) * 32 + sy % 8 * 4 + sx % 8 / 2];
+            c = (c >> (4 * (sx % 2))) & 15;
+            if (c)
+            {
+                u8 *dest = &tiles[(dy / 8 * WATCH_WIDTH + dx / 8) * 32 + dy % 8 * 4 + dx % 8 / 2];
+                u8 shift = dx % 2 * 4;
+                *dest = (*dest & ~(15 << shift)) | (lookup[c] << shift);
+            }
+        }
+    }
+}
+
+static void DrawWatch(u8 window, u8 slot)
+{
+    const struct NetplayBattleView *view = &sRemoteBattle;
+    u8 text[12];
+    u8 i;
+    FillWindowPixelBuffer(window, PIXEL_FILL(1));
+    WatchText(window, sWatchHelp, 16, 104, 2);
+    if (slot >= NETPLAY_REMOTE_PLAYER_COUNT)
+    {
+        WatchText(window, sWatchNone, 32, 46, 2);
+    }
+    else
+    {
+        WatchText(window, sWatchLive, 4, 0, 6);
+        for (i = 0; i < 7 && sLabels[slot].name[i]; i++)
+            text[i] = WatchChar(sLabels[slot].name[i]);
+        text[i] = EOS;
+        WatchText(window, text, 30, 0, 8);
+        if (sWatchedPlayer != gNetplayRoster.focus || (view->count != 2 && view->count != 4))
+        {
+            WatchText(window, sWatchLoading, 48, 46, 2);
+        }
+        else
+        {
+            bool8 doubles = view->count == 4;
+            if (view->opponentColour)
+            {
+                u8 other;
+                for (other = 0; other < NETPLAY_REMOTE_PLAYER_COUNT; other++)
+                {
+                    if (!sRemotePlayers[other].active || (sLabels[other].colour & 127) + 1 != view->opponentColour)
+                        continue;
+                    WatchText(window, sWatchVs, 78, 0, 2);
+                    for (i = 0; i < 7 && sLabels[other].name[i]; i++)
+                        text[i] = WatchChar(sLabels[other].name[i]);
+                    text[i] = EOS;
+                    WatchText(window, text, 92, 0, 4);
+                    break;
+                }
+            }
+            if (view->outcome)
+                WatchText(window, sWatchEnd, 136, 0, 2);
+            else
+            {
+                WatchText(window, sWatchTurn, 142, 0, 2);
+                ConvertIntToDecimalStringN(text, view->turn, STR_CONV_MODE_LEFT_ALIGN, 3);
+                WatchText(window, text, 176, 0, 2);
+            }
+            for (i = 0; i < view->count; i++)
+            {
+                u8 index = doubles ? (i % 2) * 2 + i / 2 : i;
+                const struct NetplayBattler *mon = &view->mons[index];
+                u8 y = 18 + i * (doubles ? 21 : 42);
+                u8 hp = mon->hpPercent > 100 ? 100 : mon->hpPercent;
+                u8 ink = hp > 50 ? 6 : hp > 20 ? 5 : 4;
+                u8 *end;
+                if (mon->species == SPECIES_NONE || mon->species >= SPECIES_EGG)
+                    continue;
+                WatchIcon(window, mon->species, y, doubles ? 16 : 32);
+                WatchText(window, gSpeciesNames[mon->species], 33, y, (index & 1) ? 4 : 8);
+                WatchText(window, sWatchLevel, 102, y, 2);
+                ConvertIntToDecimalStringN(text, mon->level, STR_CONV_MODE_LEFT_ALIGN, 3);
+                WatchText(window, text, 116, y, 2);
+                end = ConvertIntToDecimalStringN(text, hp, STR_CONV_MODE_LEFT_ALIGN, 3);
+                *end++ = CHAR_PERCENT;
+                *end = EOS;
+                WatchText(window, text, 174, y, 2);
+                FillWindowPixelRect(window, PIXEL_FILL(3), 34, y + 14, 166, 3);
+                if (hp)
+                    FillWindowPixelRect(window, PIXEL_FILL(ink), 34, y + 14, (hp * 166 + 99) / 100, 3);
+                if (!doubles && !hp)
+                    WatchText(window, sWatchFainted, 34, y + 18, 4);
+                else if (!doubles && mon->move && mon->move < MOVES_COUNT)
+                    WatchText(window, gMoveNames[mon->move], 34, y + 18, 2);
+            }
+        }
+    }
+    CopyWindowToVram(window, COPYWIN_FULL);
+}
+
+static void Task_Watch(u8 taskId)
+{
+    s16 *data = gTasks[taskId].data;
+    u8 slot = data[1];
+    s16 direction = JOY_NEW(DPAD_LEFT) ? -1 : 1;
+    bool8 change = JOY_NEW(DPAD_LEFT | DPAD_RIGHT) != 0;
+    u8 i;
+
+    if (!Netplay_LinkCanStart() || JOY_NEW(B_BUTTON | START_BUTTON))
+    {
+        gNetplayRoster.focus = 0;
+        ClearStdWindowAndFrame(data[0], TRUE);
+        RemoveWindow(data[0]);
+        ClearPlayerHeldMovementAndUnfreezeObjectEvents();
+        UnlockPlayerFieldControls();
+        DestroyTask(taskId);
+        return;
+    }
+    if (change || slot >= NETPLAY_REMOTE_PLAYER_COUNT
+     || !(sLabels[slot].colour & NETPLAY_WATCHABLE)
+     || sRemotePlayers[slot].playerIdHash != gNetplayRoster.focus)
+    {
+        if (slot >= NETPLAY_REMOTE_PLAYER_COUNT)
+            slot = direction > 0 ? NETPLAY_REMOTE_PLAYER_COUNT - 1 : 0;
+        for (i = 0; i < NETPLAY_REMOTE_PLAYER_COUNT; i++)
+        {
+            slot = (slot + direction + NETPLAY_REMOTE_PLAYER_COUNT) % NETPLAY_REMOTE_PLAYER_COUNT;
+            if (sRemotePlayers[slot].active && (sLabels[slot].colour & NETPLAY_WATCHABLE))
+                break;
+        }
+        if (i == NETPLAY_REMOTE_PLAYER_COUNT)
+            slot = NETPLAY_REMOTE_PLAYER_COUNT;
+        gNetplayRoster.focus = slot < NETPLAY_REMOTE_PLAYER_COUNT ? sRemotePlayers[slot].playerIdHash : 0;
+    }
+    if (data[1] != slot || data[2] != (s16)sViewRevision)
+    {
+        data[1] = slot;
+        data[2] = sViewRevision;
+        DrawWatch(data[0], slot);
+    }
+}
+
+void Netplay_OpenWatch(void)
+{
+    u8 window = AddWindow(&sWatchWindow);
+    u8 task;
+    if (window == WINDOW_NONE)
+    {
+        ClearPlayerHeldMovementAndUnfreezeObjectEvents();
+        UnlockPlayerFieldControls();
+        return;
+    }
+    PutWindowTilemap(window);
+    DrawStdWindowFrame(window, FALSE);
+    task = CreateTask(Task_Watch, 80);
+    gTasks[task].data[0] = window;
+    gTasks[task].data[1] = -1;
 }

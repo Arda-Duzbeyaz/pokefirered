@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bridge FireRed's EWRAM mailbox to the four-player world server via mGBA GDB.
+"""Bridge FireRed's EWRAM mailbox to the 20-player world server via mGBA GDB.
 
 This is a development adapter. It expects mGBA's local GDB server to be enabled
 on 127.0.0.1:2345 and a ROM map file containing the gNetplayMailbox symbol.
@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import socket
 import ssl
 import struct
@@ -23,7 +24,11 @@ MAILBOX_MAGIC = 0x4B4E544F
 MAILBOX_VERSION = 4
 MAILBOX_HEADER = struct.Struct("<IHHII")
 PLAYER_STATE = struct.Struct("<8BI")
-REMOTE_PLAYER_COUNT = 3
+REMOTE_PLAYER_COUNT = 3  # Presence v4 retains its three original slots.
+ROSTER_PEERS = 19
+ROSTER_HEADER = struct.pack("<IHH", 0x54534F52, 1, 420)
+ROSTER_FOCUS = 388
+BATTLE_BYTES = 28
 LOCAL_STATE_READY = 1 << 0
 NETPLAY_STATE_FLAGS = (1 << 1) | (1 << 2)
 DIRECT_MAILBOX_MAGIC = 0x444C4E54
@@ -43,7 +48,7 @@ MAX_PENDING_LINK_FRAMES = 64
 # at different speeds. A returned cable frame grants one more send credit.
 LINK_SEND_WINDOW = 16
 MOVE_INTERVAL = 0.035
-MAX_WORLD_LINE = 4096
+MAX_WORLD_LINE = 16384
 LINK_GAME_JOIN_REQUESTED = 1 << 0
 LINK_GAME_SAVING = 1 << 1
 LINK_BRIDGE_CONNECTED = 1 << 0
@@ -111,7 +116,6 @@ def encode_packet(payload: bytes) -> bytes:
 
 def parse_map_symbol(map_path: str | Path, symbol: str = "gNetplayMailbox") -> int:
     """Read a GNU ld map symbol address from a FireRed link map."""
-    import re
 
     text = Path(map_path).read_text(encoding="utf-8", errors="replace")
     patterns = (
@@ -336,6 +340,8 @@ class WorldConnection:
         else:
             raise BridgeError("could not establish a world session")
 
+        self.supports_view = welcome.get("battleViewBytes") == BATTLE_BYTES
+        self.last_view = ""
         self.player_id = welcome["playerId"]
         self.resume_token = welcome["resumeToken"]
         self.players = {p["playerId"]: p for p in welcome.get("players", []) if p.get("online", True)}
@@ -593,18 +599,19 @@ def encode_player(player: dict[str, Any] | None) -> bytes:
 
 
 def assign_remote_slots(players: dict[str, dict[str, Any]], local_player_id: str,
-                        previous: dict[str, int] | None = None) -> dict[str, int]:
+                        previous: dict[str, int] | None = None,
+                        capacity: int = REMOTE_PLAYER_COUNT) -> dict[str, int]:
     """Keep slots stable while possible; use the lowest free remote slots for newcomers."""
     previous = previous or {}
-    active_ids = sorted(pid for pid in players if pid != local_player_id)
+    active_ids = sorted(pid for pid in players if pid != local_player_id and players[pid].get("online", True))
     assigned: dict[str, int] = {}
     for pid in active_ids:
         slot = previous.get(pid)
-        if slot in range(REMOTE_PLAYER_COUNT) and slot not in assigned.values():
+        if slot in range(capacity) and slot not in assigned.values():
             assigned[pid] = slot
     for pid in active_ids:
         if pid not in assigned:
-            free = next((slot for slot in range(REMOTE_PLAYER_COUNT) if slot not in assigned.values()), None)
+            free = next((slot for slot in range(capacity) if slot not in assigned.values()), None)
             if free is not None:
                 assigned[pid] = free
     return assigned
@@ -612,18 +619,39 @@ def assign_remote_slots(players: dict[str, dict[str, Any]], local_player_id: str
 
 def publish_remote_states(gdb: GDBRemote, mailbox_address: int,
                           players: dict[str, dict[str, Any]], local_player_id: str,
-                          previous_slots: dict[str, int] | None = None) -> dict[str, int]:
-    slots = assign_remote_slots(players, local_player_id, previous_slots)
-    states = [b"\0" * PLAYER_STATE.size for _ in range(REMOTE_PLAYER_COUNT)]
+                          previous_slots: dict[str, int] | None = None,
+                          roster_address: int | None = None, focus: int = 0) -> dict[str, int]:
+    extended = roster_address is not None and gdb.read_memory(roster_address, 8) == ROSTER_HEADER
+    capacity = ROSTER_PEERS if extended else REMOTE_PLAYER_COUNT
+    slots = assign_remote_slots(players, local_player_id, previous_slots, capacity)
+    states = [bytes(PLAYER_STATE.size) for _ in range(capacity)]
+    extension = bytearray(ROSTER_FOCUS - 8)
+    extension[0] = len(slots) + 1
     for player_id, slot in slots.items():
-        states[slot] = encode_player(players[player_id])
+        player = players[player_id]
+        states[slot] = encode_player(player)
+        if extended:
+            tag = str(player.get("tag", player.get("name", ""))).encode("ascii", "replace")
+            identity = player_hash(player_id)
+            colour = int(player.get("colour", identity % 20)) % 20
+            view = player.get("battleView", "")
+            if isinstance(view, str) and re.fullmatch(r"[0-9a-f]{56}", view):
+                colour |= 0x80
+                if identity == focus and focus:
+                    struct.pack_into("<I28s", extension, 348, focus, bytes.fromhex(view))
+            struct.pack_into("<7sB", extension, 196 + slot * 8, tag, colour)
     header = gdb.read_memory(mailbox_address, MAILBOX_HEADER.size)
     magic, version, size, local_seq, remote_seq = MAILBOX_HEADER.unpack(header)
     if magic != MAILBOX_MAGIC or version != MAILBOX_VERSION or size != MAILBOX_SIZE:
         raise BridgeError("FireRed mailbox signature/version/size does not match this bridge")
     remote_seq = (remote_seq + (remote_seq & 1)) & 0xFFFFFFFF
     gdb.write_memory(mailbox_address + REMOTE_SEQUENCE_OFFSET, struct.pack("<I", remote_seq + 1))
-    gdb.write_memory(mailbox_address + REMOTE_STATES_OFFSET, b"".join(states))
+    gdb.write_memory(mailbox_address + REMOTE_STATES_OFFSET, b"".join(states[:REMOTE_PLAYER_COUNT]))
+    if extended:
+        extension[4:196] = b"".join(states[REMOTE_PLAYER_COUNT:])
+        # Leave the ROM-owned watch target and local battle record untouched.
+        for offset in range(0, len(extension), 160):
+            gdb.write_memory(roster_address + 8 + offset, bytes(extension[offset:offset + 160]))
     gdb.write_memory(mailbox_address + REMOTE_SEQUENCE_OFFSET, struct.pack("<I", (remote_seq + 2) & 0xFFFFFFFF))
     return slots
 
@@ -855,10 +883,12 @@ def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[i
 def run(args: argparse.Namespace) -> None:
     mailbox_address = args.mailbox_address or parse_map_symbol(args.map_file)
     link_mailbox_address = args.link_mailbox_address or parse_map_symbol(args.map_file, "gNetplayLinkMailbox")
+    roster_address = None
     direct_mailbox_address = None
     if args.map_file:
         try:
             direct_mailbox_address = parse_map_symbol(args.map_file, "gNetplayDirectMailbox")
+            roster_address = parse_map_symbol(args.map_file, "gNetplayRoster")
         except BridgeError:
             pass  # Older builds expose only the presence and cable mailboxes.
     print(f"FireRed mailbox: 0x{mailbox_address:08X} ({MAILBOX_SIZE} bytes)")
@@ -896,6 +926,8 @@ def run(args: argparse.Namespace) -> None:
     slot_map: dict[str, int] = {}
     last_remote_signature: tuple[Any, ...] | None = None
     last_remote_publish = 0.0
+    next_view = 0.0
+    watch_target = 0
     last_snapshot = 0.0
     last_mailbox_wait_notice = 0.0
     next_world_attempt = 0.0
@@ -934,6 +966,8 @@ def run(args: argparse.Namespace) -> None:
                     last_local_sequence = -1
                     last_local_state = None
                     last_remote_publish = 0.0
+                    next_view = 0.0
+                    watch_target = 0
                 except (OSError, GDBError):
                     if gdb is not None:
                         gdb.close()
@@ -1012,13 +1046,23 @@ def run(args: argparse.Namespace) -> None:
                         last_local_state = local_state
                         next_move = time.monotonic() + MOVE_INTERVAL
 
-                signature = tuple(sorted(
-                    (pid, p.get("mapGroup"), p.get("mapNum"), p.get("x"), p.get("y"), p.get("facing"), p.get("gender"), p.get("flags"))
+                if roster_address is not None and now >= next_view:
+                    next_view = now + 0.1
+                    if gdb.read_memory(roster_address, 8) == ROSTER_HEADER:
+                        view = gdb.read_memory(roster_address + ROSTER_FOCUS, 4 + BATTLE_BYTES)
+                        watch_target = struct.unpack_from("<I", view)[0]
+                        data = view[4:].hex() if view[4] in (2, 4) else ""
+                        if world.supports_view and data != world.last_view:
+                            world._send({"type": "battle_view", "data": data})
+                            world.last_view = data
+                signature = (watch_target,) + tuple(sorted(
+                    (pid, p.get("mapGroup"), p.get("mapNum"), p.get("x"), p.get("y"), p.get("facing"), p.get("gender"), p.get("flags"),
+                     p.get("tag"), p.get("name"), p.get("colour"), p.get("battleView"))
                     for pid, p in world.players.items()
                 ))
                 if signature != last_remote_signature or now - last_remote_publish >= 1.0:
                     slot_map = publish_remote_states(gdb, mailbox_address, world.players,
-                                                     world.player_id, slot_map)
+                                                     world.player_id, slot_map, roster_address, watch_target)
                     last_remote_signature = signature
                     last_remote_publish = now
 

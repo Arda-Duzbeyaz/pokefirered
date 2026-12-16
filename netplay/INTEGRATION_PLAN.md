@@ -24,7 +24,7 @@ continues to own its local story flags, party, inventory, and save.
 
 ### Overworld presence
 
-- `netplay/server.py`: four-player TCP presence server with SQLite-backed
+- `netplay/server.py`: 20-player TCP presence server with SQLite-backed
   trainer identity and last-known map/position.
 - `src/netplay.c` and `include/netplay.h`: fixed 64-byte EWRAM mailbox.
 - `src/overworld.c`: publishes local map/tile/facing/gender and draws up to
@@ -109,10 +109,10 @@ connection status, and invitations.
 
 ## Scope boundaries
 
-The first supported world is four concurrent players because the ROM mailbox
-has three remote trainer slots. Expanding the player cap requires
-expanding the mailbox/avatar slots and testing object-event capacity.
+A world supports 20 concurrent players. The original presence mailbox holds
+three peers and the roster extension carries the other sixteen. Trainer
+animations and text overlays share one OBJ palette. Trading and native link
+battles retain the original player counts.
 
-The current prototype does not implement battles, trading, Pokémon ownership
-synchronization, shared story state, shared inventory, server-authoritative
-collision, production internet security, or the standalone Windows launcher.
+Story state, ownership and inventory stay on each cartridge. A standalone
+Windows launcher and server-side collision resolution remain separate work.
