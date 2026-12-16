@@ -9,6 +9,14 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 
 ## Current branch milestones
 
+- The battle controller now sends each payload as soon as its header has
+  cleared. A Linux host test sent the same eight blocks in 37 ticks at
+  battle pace and 96 ticks at the original pace. It checks each byte,
+  controller waits and recovery from a full send queue. These counts cover
+  the send routine only. Full turn time also depends on both games, move
+  animations and the network.
+- The top-left count remains visible during WATCH. Spectator updates no
+  longer wait for slow readers, and the server clears the view on link exit.
 - Local tests displayed 19 remote trainers with nameplates, outfit colours
   and an online count. The server rejected a 21st connection and made
   room for a replacement when another player disconnected.
@@ -78,7 +86,7 @@ are retained. The common history contains the GDB resume/diagnostic fixes.
 - The cross-compiled ROM contains presence mailbox v4 and cable mailbox v6.
   The mailboxes remain 64 bytes at `0x020397E8` and 1320 bytes at
   `0x02039828` respectively. The 40-byte direct invitation mailbox starts at
-  `0x02039D50`. The host suite covers 55 scenarios, including isolated invitation
+  `0x02039D50`. The host suite covers 59 scenarios, including isolated invitation
   pairing, frame ordering, reconnect, save-state cursor rewind and verified TLS.
 - Test kits include an xdelta patch and SHA-256 hashes for the exact
   baseline and generated ROM.

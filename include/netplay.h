@@ -135,6 +135,7 @@ extern volatile struct NetplayRoster gNetplayRoster;
 const struct NetplayLabel *Netplay_GetLabel(u8 slot);
 void Netplay_PublishBattle(void);
 void Netplay_OpenWatch(void);
+bool8 Netplay_IsWatching(void);
 u8 Netplay_CreateAvatar(u8 slot, u8 gender, void (*callback)(struct Sprite *));
 void Netplay_RemoveLabel(struct Sprite *avatar);
 void Netplay_BeginLabels(void);

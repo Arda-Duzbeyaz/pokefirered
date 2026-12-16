@@ -49,6 +49,9 @@ little-endian 16-bit species and last move, then level and HP percentage.
 Unused records are zero. Only the game running the simulation sends a view.
 The view travels to the current world as player_state, outside the cable
 queues. A spectator cannot issue battle commands through this channel.
+Battle views are complete snapshots. The server skips a spectator update
+when that socket already has 64 KiB queued. The next view or world snapshot
+restores the current state. Closing a battle link clears its public feed.
 
 ### Roster extension v1
 
@@ -175,6 +178,13 @@ keeps at most 16 unassembled outgoing frames in flight per player. The ROM
 retains unsent commands while the bridge catches up and may skip idle
 transfers. Both queues keep producer and consumer cursors separate. The bridge
 aborts a session if a save-state rewinds its mailbox cursors.
+
+In active online battles the ROM skips new all-zero transfers when at
+least two frames are still waiting for the bridge. It assigns no sequence
+number to these skipped idles. Non-empty commands retain the full ring
+capacity, retry on backpressure and keep their original order. The desktop
+bridge polls at 10 ms in the battle phase and 20 ms in the field by default.
+An explicit `--poll-interval` in seconds overrides both.
 
 If a required partner has disconnected or a continuation waits more than
 15 seconds to assemble its original group, the server sends
