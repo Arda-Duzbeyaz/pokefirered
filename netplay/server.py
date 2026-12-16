@@ -19,6 +19,7 @@ import secrets
 import sqlite3
 import ssl
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,8 @@ from typing import Any
 
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 4096
-MAX_PLAYERS_PER_WORLD = 4
+MAX_PLAYERS_PER_WORLD = 20
+BATTLE_VIEW_BYTES = 28
 MAX_TRAINER_NAME_LENGTH = 7  # FireRed's PLAYER_NAME_LENGTH
 CLIENT_HEARTBEAT_TIMEOUT_SECONDS = 30.0
 LINK_TYPE_PLAYER_COUNTS = {
@@ -63,6 +65,8 @@ class ClientSession:
     trainer_name: str
     gender: int
     writer: asyncio.StreamWriter
+    colour: int = 0
+    battle_view: str = ""
     last_seq: int = 0
     last_update_at: float = 0.0
     last_link_session_id: str | None = None
@@ -287,6 +291,9 @@ class WorldServer:
     def _public_player(self, row: sqlite3.Row) -> dict[str, Any]:
         session = self.sessions.get(row["player_id"])
         return {
+            "colour": session.colour if session else 0,
+            "tag": unicodedata.normalize("NFKD", row["trainer_name"]).encode("ascii", "ignore").decode()[:7] or "TRAINER",
+            "battleView": session.battle_view if session else "",
             "flags": session.state_flags if session else 0,
             "playerId": row["player_id"],
             "name": row["trainer_name"],
@@ -387,7 +394,11 @@ class WorldServer:
         else:
             raise ProtocolError("invalid_resume", "send both playerId and resumeToken, or neither")
 
-        session = ClientSession(player_id, world_id, name, gender, writer)
+        # A colour belongs to one connected trainer, irrespective of the order
+        # in which each client assigned its local sprite slots.
+        used = {peer.colour for peer in self.sessions.values() if peer.world_id == world_id}
+        colour = next(i for i in range(MAX_PLAYERS_PER_WORLD) if i not in used)
+        session = ClientSession(player_id, world_id, name, gender, writer, colour=colour)
         if initial_position is not None:
             self._update_position(session, initial_position)
         self.db.commit()
@@ -411,6 +422,7 @@ class WorldServer:
                 "resumeToken": resume_token,
                 "world": world_id,
                 "maxPlayers": MAX_PLAYERS_PER_WORLD,
+                "battleViewBytes": BATTLE_VIEW_BYTES,
                 "players": self._snapshot(world_id),
             })
             await self._broadcast(
@@ -756,6 +768,20 @@ class WorldServer:
         message_type = message.get("type")
         if message_type in ("direct_invite", "direct_reply", "direct_cancel"):
             await self._handle_direct_invitation(session, message)
+            return True
+        if message_type == "battle_view":
+            # Only active battlers, last public moves, HP percentages and turn.
+            # Never forward cable frames, pending commands or party data.
+            data = message.get("data")
+            if not isinstance(data, str) or (data and (
+                not re.fullmatch(r"[a-f0-9]{56}", data) or data[:2] not in ("02", "04")
+            )):
+                raise ProtocolError("invalid_battle_view", "invalid spectator frame")
+            if session.battle_view != data:
+                session.battle_view = data
+                await self._broadcast(session.world_id, {
+                    "type": "player_state", "player": self._player_by_id(session.player_id)
+                }, exclude_player_id=session.player_id)
             return True
         if message_type == "heartbeat":
             await self._expire_battle_invitations()

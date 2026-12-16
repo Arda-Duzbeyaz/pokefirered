@@ -19,6 +19,9 @@ from gdb_bridge import WorldConnection
 PRESENCE, LINK, DIRECT = 0x397E8, 0x39828, 0x39D50
 
 
+ROSTER = DIRECT + 40
+
+
 class Core:
     def __init__(self, directory, name, x):
         library = Path(directory) / f"{name}.so"
@@ -95,6 +98,38 @@ class MobileBridgeTests(unittest.TestCase):
                 return
             time.sleep(.009)
         self.fail((self.red.status(), self.blue.status()))
+
+    def test_roster_names_and_live_battle_without_cable(self):
+        for core in self.red, self.blue:
+            core.put(ROSTER, "<IHH", 0x54534F52, 1, 420)
+        self.until(lambda: self.red.get(ROSTER + 8, "<B") == 2)
+        self.assertEqual(bytes(self.red.ram[ROSTER + 204:ROSTER + 208]), b"BLUE")
+        self.assertNotEqual(self.red.get(ROSTER + 211, "<B"), self.blue.get(ROSTER + 211, "<B"))
+        self.blue.put(ROSTER + 392, "<BBHHHBB", 2, 8, 0, 25, 33, 20, 75)
+        self.until(lambda: self.red.get(ROSTER + 211, "<B") & 128)
+        self.assertEqual(self.red.get(ROSTER + 356), 0)
+        target = self.red.get(PRESENCE + 36)
+        self.red.put(ROSTER + 388, "<I", target)
+        self.until(lambda: self.red.get(ROSTER + 356) == target)
+        self.assertEqual(bytes(self.red.ram[ROSTER + 360:ROSTER + 388]),
+                         bytes(self.blue.ram[ROSTER + 392:ROSTER + 420]))
+        self.assertFalse(self.red.get(LINK + 12) & 4)
+        self.blue.put(ROSTER + 392, "<B", 0)
+        self.until(lambda: self.red.get(ROSTER + 356) == 0)
+        self.assertEqual(self.red.get(ROSTER + 388), target)
+
+    def test_twenty_players_and_legacy_memory_guard(self):
+        self.red.put(ROSTER, "<IHH", 0x54534F52, 1, 420)
+        self.blue.put(ROSTER, "<IHHI", 0x54534F52, 2, 420, 0x12345678)
+        for i in range(18):
+            desktop = WorldConnection("127.0.0.1", self.port, "kanto", f"P{i}", 0,
+                                      Path(self.temp.name) / f"desktop{i}.json")
+            desktop.connect((1, 0, 4, 1, 37, 30 + i, 15, 1, 0))
+            self.addCleanup(desktop.close)
+        self.until(lambda: self.red.get(ROSTER + 8, "<B") == 20)
+        self.assertEqual(self.blue.get(ROSTER + 8), 0x12345678)
+        self.assertEqual(self.red.get(ROSTER + 192, "<B"), 1)
+        self.assertEqual(len({self.red.get(ROSTER + 211 + i * 8, "<B") for i in range(19)}), 19)
 
     def test_presence_and_identity_resume(self):
         self.until(lambda: self.red.get(PRESENCE + 28, "<B") and self.blue.get(PRESENCE + 28, "<B"))

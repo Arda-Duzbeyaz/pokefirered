@@ -102,9 +102,9 @@ struct FireRedConnectionView: View {
 
     private var guidance: String {
         if peers == 0 { return "You’re the first trainer here. Ask your friend to join Kanto." }
-        if peers > 0 { return "Meet on the same map. Face a trainer and press A to battle or trade." }
+        if peers > 0 { return "Meet on the same map. Face a trainer and press A to battle or trade. Open START → WATCH to see live battles." }
         if status == "Waiting for the FireRed multiplayer ROM" { return "Open the same multiplayer .gba as your friends." }
-        if status == "Server: world_full" { return "All four places are taken. The game will retry automatically." }
+        if status == "Server: world_full" { return "All 20 places are taken. The game will retry automatically." }
         if status == "Server: already_online" { return "Your previous connection is still closing. The game will retry." }
         if status == "Waiting for the overworld" { return "Resume and get to a map where you can walk." }
         return "Keep Tailscale connected. You need access to the PC running the world server."
@@ -122,7 +122,7 @@ struct FireRedConnectionView: View {
                             Text(status).font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if peers >= 0 { Text("\(peers + 1) / 4").monospacedDigit() }
+                        if peers >= 0 { Text("\(peers + 1) / 20").monospacedDigit() }
                     }
                 } footer: { Text(guidance) }
 

@@ -31,7 +31,12 @@ using Player = std::array<uint8_t, 12>;
 constexpr size_t presenceOffset = 0x397e8;
 constexpr size_t cableOffset = 0x39828;
 constexpr size_t directOffset = 0x39d50;
-constexpr size_t lineLimit = 4096;
+// Roster v1 extends the old three-slot mailbox without moving cable/direct.
+constexpr size_t rosterOffset = directOffset + 40;
+constexpr size_t rosterSize = 420, remoteCount = 19, legacyCount = 3;
+constexpr size_t labelOffset = 204, viewOffset = 356, focusOffset = 388;
+constexpr size_t battleSize = 28;
+constexpr size_t lineLimit = 16384;
 constexpr size_t queueLimit = 64;
 constexpr unsigned ringCount = 16;
 constexpr unsigned connected = 1, waiting = 2, ready = 4, failed = 8, heartbeat = 16;
@@ -55,6 +60,12 @@ bool validMailboxes(const uint8_t *p, size_t size) {
         && read<uint32_t>(p + cableOffset) == 0x4b4c4e54
         && read<uint32_t>(p + cableOffset + 4) == (1320u << 16 | 6)
         && read<uint32_t>(p + directOffset) == 0x444c4e54;
+}
+
+uint8_t *rosterFor(uint8_t *ram, size_t size) {
+    if (size < rosterOffset + rosterSize) return nullptr;
+    auto *p = ram + rosterOffset;
+    return read<uint32_t>(p) == 0x54534f52 && read<uint32_t>(p + 4) == (rosterSize << 16 | 1) ? p : nullptr;
 }
 
 uint32_t hashPlayer(const std::string &id) {
@@ -83,7 +94,10 @@ struct Bridge {
     std::string incoming, outgoing, self, session;
     Json identity, players = Json::object();
     Player previous{};
-    std::array<std::string, 3> slots{};
+    std::array<std::string, remoteCount> slots{};
+    bool supportsView = false;
+    std::string lastView;
+    Clock::time_point lastViewSent{};
     std::deque<Frame> frames;
     uint32_t moveSeq = 0, generation = 0, commandSeq = 0, request = 0;
     uint32_t lastFrame = 0, txCursor = 0, rxCursor = 0;
@@ -118,6 +132,8 @@ struct Bridge {
         forgetLink();
         players = Json::object();
         slots = {};
+        supportsView = false;
+        lastView.clear();
         incoming.clear();
         outgoing.clear();
         self.clear();
@@ -170,7 +186,7 @@ struct Bridge {
         auto id = player.at("playerId").get<std::string>();
         if (id != self && id.size() <= 64 && player.value("online", true))
             players[id] = player;
-        if (players.size() > 3) throw std::runtime_error("Invalid player count");
+        if (players.size() > remoteCount) throw std::runtime_error("Invalid player count");
     }
 
     void packet(const Json &p, Clock::time_point now) {
@@ -191,6 +207,7 @@ struct Bridge {
             identity = {{"host", host}, {"port", port}, {"playerId", self},
                         {"resumeToken", p.at("resumeToken").get<std::string>()}};
             writeIdentity();
+            supportsView = p.value("battleViewBytes", 0) == int(battleSize);
             phase = online;
             message = "Connected";
             lastMove = lastHeartbeat = now;
@@ -239,6 +256,20 @@ struct Bridge {
         }
     }
 
+    void flush() {
+        if (!outgoing.empty()) {
+#ifdef MSG_NOSIGNAL
+            constexpr int flags = MSG_NOSIGNAL;
+#else
+            constexpr int flags = 0;
+#endif
+            const auto sent = ::send(fd, outgoing.data(), std::min(outgoing.size(), size_t{8192}), flags);
+            if (sent > 0) outgoing.erase(0, static_cast<size_t>(sent));
+            else if (sent == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+                throw std::runtime_error("Disconnected");
+        }
+    }
+
     void pump(Clock::time_point now) {
         if (phase == connecting) {
             pollfd watch{fd, POLLOUT, 0};
@@ -257,17 +288,7 @@ struct Bridge {
         if (phase == hello && now >= deadline) throw std::runtime_error("Server handshake timed out");
         if (now - lastTraffic > 15s) throw std::runtime_error("Server stopped responding");
 
-        if (!outgoing.empty()) {
-#ifdef MSG_NOSIGNAL
-            constexpr int flags = MSG_NOSIGNAL;
-#else
-            constexpr int flags = 0;
-#endif
-            const auto sent = ::send(fd, outgoing.data(), std::min(outgoing.size(), size_t{8192}), flags);
-            if (sent > 0) outgoing.erase(0, static_cast<size_t>(sent));
-            else if (sent == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
-                throw std::runtime_error("Disconnected");
-        }
+        flush();
         char buffer[4096];
         for (unsigned i = 0; i < 4 && phase != offline; ++i) {
             const auto count = recv(fd, buffer, sizeof(buffer), 0);
@@ -293,7 +314,25 @@ struct Bridge {
         }
     }
 
-    void publishPlayers(uint8_t *p) {
+    void publishBattle(const uint8_t *roster, Clock::time_point now) {
+        if (!supportsView || now - lastViewSent < 100ms) return;
+        const auto *view = roster + focusOffset + 4;
+        std::string data;
+        if (view[0] == 2 || view[0] == 4) {
+            constexpr char hex[] = "0123456789abcdef";
+            for (size_t i = 0; i < battleSize; ++i) {
+                data += hex[view[i] >> 4];
+                data += hex[view[i] & 15];
+            }
+        }
+        if (data != lastView) {
+            send({{"type", "battle_view"}, {"data", data}});
+            lastView = data;
+            lastViewSent = now;
+        }
+    }
+
+    void publishPlayers(uint8_t *p, uint8_t *roster) {
         for (auto &id : slots)
             if (!id.empty() && !players.contains(id)) id.clear();
         for (auto it = players.begin(); it != players.end(); ++it) {
@@ -301,22 +340,48 @@ struct Bridge {
             auto free = std::find(slots.begin(), slots.end(), "");
             if (free != slots.end()) *free = it.key();
         }
-        std::array<Player, 3> remote{};
+        std::array<Player, legacyCount> remote{};
+        std::array<uint8_t, focusOffset - 8> extension{};
+        extension[0] = phase == online ? static_cast<uint8_t>(players.size() + 1) : 0;
+        const auto focus = roster ? read<uint32_t>(roster + focusOffset) : 0;
         for (size_t i = 0; i < slots.size(); ++i) {
             if (slots[i].empty()) continue;
             const auto &person = players.at(slots[i]);
-            remote[i] = {1, static_cast<uint8_t>(number(person.at("gender"), 1)),
+            Player state = {1, static_cast<uint8_t>(number(person.at("gender"), 1)),
                          static_cast<uint8_t>(number(person.at("facing"), 4)),
                          static_cast<uint8_t>(number(person.at("mapGroup"), 255)),
                          static_cast<uint8_t>(number(person.at("mapNum"), 255)),
                          static_cast<uint8_t>(number(person.at("x"), 255)),
                          static_cast<uint8_t>(number(person.at("y"), 255)),
                          static_cast<uint8_t>(number(person.value("flags", Json(0)), 6)), 0, 0, 0, 0};
-            write(remote[i].data() + 8, hashPlayer(slots[i]));
+            const auto hash = hashPlayer(slots[i]);
+            write(state.data() + 8, hash);
+            if (i < legacyCount) remote[i] = state;
+            else std::memcpy(extension.data() + 4 + (i - legacyCount) * state.size(), state.data(), state.size());
+            if (!roster) continue;
+            auto *label = extension.data() + labelOffset - 8 + i * 8;
+            const auto tag = person.value("tag", person.value("name", ""));
+            std::memcpy(label, tag.data(), std::min(size_t{7}, tag.size()));
+            label[7] = number(person.value("colour", Json(hash % 20)), 19);
+            const auto data = person.value("battleView", "");
+            if (data.size() == battleSize * 2 && data.find_first_not_of("0123456789abcdef") == std::string::npos) {
+                label[7] |= 0x80;
+                if (hash == focus && focus) {
+                    auto *view = extension.data() + viewOffset - 8;
+                    write(view, hash);
+                    auto nibble = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+                    for (size_t j = 0; j < battleSize; ++j)
+                        view[4 + j] = (nibble(data[j * 2]) << 4) | nibble(data[j * 2 + 1]);
+                }
+            }
         }
-        if (std::memcmp(p + 28, remote.data(), sizeof(remote)) != 0) {
+        if (std::memcmp(p + 28, remote.data(), sizeof(remote)) != 0 ||
+            (roster && std::memcmp(roster + 8, extension.data(), extension.size()) != 0)) {
+            auto seq = read<uint32_t>(p + 12) & ~1u;
+            write(p + 12, seq + 1u);
             std::memcpy(p + 28, remote.data(), sizeof(remote));
-            write(p + 12, (read<uint32_t>(p + 12) & ~1u) + 2u);
+            if (roster) std::memcpy(roster + 8, extension.data(), extension.size());
+            write(p + 12, seq + 2u);
         }
     }
 
@@ -353,10 +418,10 @@ struct Bridge {
         commandSeq = seq;
     }
 
-    void clearRemote(uint8_t *ram) {
+    void clearRemote(uint8_t *ram, size_t size) {
         auto *link = ram + cableOffset;
         auto *direct = ram + directOffset;
-        publishPlayers(ram + presenceOffset);
+        publishPlayers(ram + presenceOffset, rosterFor(ram, size));
         // Never replay an offer or command made before a disconnect or state load.
         commandSeq = read<uint32_t>(direct + 4);
         publishInvitation(direct);
@@ -464,13 +529,16 @@ struct Bridge {
                     previous = local;
                     lastMove = now;
                 }
-                publishPlayers(presence);
+                auto *roster = rosterFor(ram, size);
+                if (roster) publishBattle(roster, now);
+                publishPlayers(presence, roster);
                 invitations(direct);
                 cable(link, read<uint32_t>(direct + 16));
+                flush();
                 return;
             }
         }
-        clearRemote(ram);
+        clearRemote(ram, size);
     }
 };
 
@@ -545,7 +613,7 @@ extern "C" void firered_frame(uint8_t *ram, size_t size) {
         bridge.frame(ram, size);
     } catch (const std::exception &error) {
         bridge.close(error.what());
-        if (validMailboxes(ram, size)) bridge.clearRemote(ram);
+        if (validMailboxes(ram, size)) bridge.clearRemote(ram, size);
     }
 }
 
@@ -553,5 +621,5 @@ extern "C" void firered_reset(uint8_t *ram, size_t size) {
     std::lock_guard<std::mutex> lock(gate);
     bridge.close(bridge.host.empty() ? "Offline" : "Reconnecting after reset");
     bridge.observed = false;
-    if (validMailboxes(ram, size)) bridge.clearRemote(ram);
+    if (validMailboxes(ram, size)) bridge.clearRemote(ram, size);
 }
