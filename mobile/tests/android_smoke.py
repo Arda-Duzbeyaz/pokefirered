@@ -1,4 +1,4 @@
-"""Exercise fullscreen controls, multiplayer and save import in the Android APK."""
+"""Exercise fullscreen controls, multiplayer and save transfers in the Android APK."""
 
 import re
 import socket
@@ -245,6 +245,25 @@ class AndroidSmoke(unittest.TestCase):
         wait_for_text("Could not import save")
         tap("OK")
         self.assertTrue(self.read_private("files/test.sav") == padded, "Unknown footer changed the save")
+
+        # Cancel once to exercise cleanup, then export the active cartridge save.
+        menu_item("Export Save")
+        wait_for_text("FireRed-save.sav")
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait_for_text("Menu")
+        self.assertNotIn("pending-save-export",
+                         adb("shell", "run-as", PACKAGE, "ls", "files").decode().splitlines())
+        self.assertEqual(self.read_private("files/test.sav"), padded)
+
+        menu_item("Export Save")
+        wait_for_text("FireRed-save.sav")
+        tap("Show roots")
+        tap("Downloads")
+        tap("Save")
+        wait_for_text("Menu")
+        exported = adb("exec-out", "cat", "/sdcard/Download/FireRed-save.sav")
+        self.assertEqual(exported, padded)
+        self.assertEqual(self.read_private("files/test.sav"), padded)
 
     def wait_for_saved_bytes(self, expected):
         deadline = time.monotonic() + 15

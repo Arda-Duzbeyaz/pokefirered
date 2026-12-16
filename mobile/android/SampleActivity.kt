@@ -75,6 +75,7 @@ class SampleActivity : AppCompatActivity() {
     private var autoSave: Job? = null
     private var swapping = false
     private var coreFailed = false
+    private var exporting = false
 
     private external fun configureNetplay(host: String, port: Int, name: String, gender: Int, path: String): Boolean
     private external fun disconnectNetplay()
@@ -109,6 +110,12 @@ class SampleActivity : AppCompatActivity() {
                 .setPositiveButton("Import") { _, _ -> importSave(rom, uri) }
                 .show()
         }
+    }
+
+    private val exportPicker = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        lifecycleScope.launch { finishSaveExport(uri) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -247,7 +254,7 @@ class SampleActivity : AppCompatActivity() {
     private fun gameMenu() {
         if (swapping) return
         val entries = if (game == null) arrayOf("Open ROM", "Multiplayer")
-                      else arrayOf("Open ROM", "Multiplayer", "Import Save", "Save progress")
+                      else arrayOf("Open ROM", "Multiplayer", "Import Save", "Export Save", "Save progress")
         AlertDialog.Builder(this)
             .setTitle("Game menu")
             .setItems(entries) { _, option ->
@@ -255,6 +262,7 @@ class SampleActivity : AppCompatActivity() {
                     "Open ROM" -> chooseRom()
                     "Multiplayer" -> connectionMenu()
                     "Import Save" -> savePicker.launch(arrayOf("*/*"))
+                    "Export Save" -> chooseSaveExport()
                     "Save progress" -> lifecycleScope.launch {
                         if (persistSave()) notify("In-game save copied to storage")
                     }
@@ -329,6 +337,74 @@ class SampleActivity : AppCompatActivity() {
     }
 
     private fun saveFile(rom: File) = AtomicFile(File(filesDir, rom.nameWithoutExtension + ".sav"))
+
+    // Keep the snapshot until Android returns the picker result, even if the
+    // activity is recreated while the picker is open.
+    private fun exportDraft() = AtomicFile(File(filesDir, "pending-save-export"))
+
+    private fun chooseSaveExport() {
+        val rom = game ?: return
+        if (swapping || exporting) return
+        exporting = true
+        lifecycleScope.launch {
+            try {
+                saveLock.withLock {
+                    check(rom == game && !swapping) { "Open the game you want to export again" }
+                    val live = if (coreFailed) null else session.serializeSRAM()
+                        .takeIf { it.size == FIRERED_SAVE_SIZE }
+                    withContext(Dispatchers.IO) {
+                        val saved = saveFile(rom)
+                        val bytes = live ?: saved.baseFile.takeIf(File::isFile)?.let { saved.readFully() }
+                        check(bytes != null && bytes.size == FIRERED_SAVE_SIZE) {
+                            "Save inside FireRed first, then try again"
+                        }
+                        writeSave(exportDraft(), bytes)
+                    }
+                }
+                exportPicker.launch("FireRed-save.sav")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                exporting = false
+                showSaveExportError(error)
+            }
+        }
+    }
+
+    private suspend fun finishSaveExport(uri: Uri?) {
+        exporting = true
+        try {
+            withContext(Dispatchers.IO) {
+                val draft = exportDraft()
+                try {
+                    if (uri != null) {
+                        val bytes = draft.readFully()
+                        check(bytes.size == FIRERED_SAVE_SIZE) { "Try exporting the save again" }
+                        checkNotNull(contentResolver.openOutputStream(uri, "wt")) {
+                            "Choose a writable folder"
+                        }.use { it.write(bytes) }
+                    }
+                } finally {
+                    draft.delete()
+                }
+            }
+            if (uri != null) notify("Save exported")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            showSaveExportError(error)
+        } finally {
+            exporting = false
+        }
+    }
+
+    private fun showSaveExportError(error: Exception) {
+        AlertDialog.Builder(this)
+            .setTitle("Could not export save")
+            .setMessage(error.message ?: "Try exporting to another folder")
+            .setPositiveButton("OK", null)
+            .show()
+    }
 
     private fun writeSave(file: AtomicFile, bytes: ByteArray) {
         val stream = file.startWrite()

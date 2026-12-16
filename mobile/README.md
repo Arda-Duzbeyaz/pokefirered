@@ -21,19 +21,21 @@ Keep both games at normal speed.
 
 Save in-game and keep the old app and ROM until you have checked your
 progress in the new build. Android stores saves separately for each app
-and each ROM hash. **Save progress** writes to the app's private storage.
-It does not export a file. If you already have a copy of your latest
-`.sav`, open the patched ROM, choose **Menu → Import Save** and then
-**Continue**. Check your team and position. Avoid loading an old save state.
+and each ROM hash. Save inside FireRed, then choose **Menu → Export Save**.
+Pick a folder such as Downloads and tap **Save** to write a portable `.sav`.
+**Save progress** writes to the app's private storage.
+To restore a backup, open the patched ROM, choose **Menu → Import Save**
+and then **Continue**. Check your team and position.
 
 ## Android installation
 
 1. From the FireRed Link Android workflow on `multiplayer/android`, download
    `FireRed-Link-Android` and extract `app-standard-debug.apk`. Install it on an
    arm64 or x86-64 Android device with OpenGL ES 3 and Android 6 or newer.
-   If Android reports a signing conflict with an earlier build, install
-   `app-fullscreen-debug.apk` from `FireRed-Link-Android-Fullscreen`. It runs
-   alongside the earlier apps and uses its own ROM and save storage.
+   The fullscreen APK from `FireRed-Link-Android-Fullscreen` uses a separate
+   app ID and save storage. If an earlier debug APK uses a different signing
+   key, install the other variant alongside it and import your backup there.
+   Keep the old app and its data until your save loads in the update.
 2. Join the same Tailscale network as the server. Leave Tailscale connected
    while playing.
 3. Open FireRed Link, tap **Open ROM**, and import the patched GBA file from
