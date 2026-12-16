@@ -460,6 +460,15 @@ bool8 IsLinkOpen(void)
     return sLinkOpen;
 }
 
+// Only the execution phase uses the battle controllers. Keep the original
+// pacing for the lobby, team exchange, trades, wireless and physical cables.
+bool8 IsNetplayBattle(void)
+{
+    return sNetplayLinkMode && gReceivedRemoteLinkPlayers
+        && gNetplayLinkMailbox.requestedLinkType == LINKTYPE_BATTLE
+        && (gBattleTypeFlags & BATTLE_TYPE_LINK_IN_BATTLE);
+}
+
 static void TestBlockTransfer(u8 unused0, u8 unused1, u8 unused2)
 {
     u8 i;
@@ -980,7 +989,16 @@ static bool32 InitBlockSend(const void *src, size_t size)
 
 static void LinkCB_BlockSendBegin(void)
 {
-    if (++sBlockSendDelayCounter > 2)
+    if (IsNetplayBattle())
+    {
+        // The bridge preserves frame order. Start the payload as soon as
+        // LinkMain2 has cleared the header, never overwrite a pending command.
+        if (gSendCmd[0] != 0)
+            return;
+        gLinkCallback = LinkCB_BlockSend;
+        LinkCB_BlockSend();
+    }
+    else if (++sBlockSendDelayCounter > 2)
         gLinkCallback = LinkCB_BlockSend;
 }
 
@@ -1862,11 +1880,13 @@ void ResetSerial(void)
 
 static u32 NetplayLinkMain1(u8 *shouldAdvanceLinkState, u16 *sendCmd, u16 (*recvCmds)[CMD_LENGTH])
 {
+    static const u16 idle[CMD_LENGTH] = {0};
     struct NetplayLinkRxPacket frame;
     u8 localId, playerCount;
     u8 i;
     u32 status;
     bool8 received;
+    bool8 skipIdle;
 
     sNetplaySendStalled = FALSE;
     *shouldAdvanceLinkState = 0;
@@ -1884,7 +1904,11 @@ static u32 NetplayLinkMain1(u8 *shouldAdvanceLinkState, u16 *sendCmd, u16 (*recv
     if (gLink.isMaster == LINK_MASTER)
         status |= LINK_STAT_MASTER;
 
-    if (!Netplay_LinkPushFrame(sendCmd))
+    // When one emulator runs ahead, keep room for the next move instead
+    // of putting it behind a full ring of blank frames. Always drain RX.
+    skipIdle = IsNetplayBattle() && Netplay_LinkGetTxPending() >= 2
+        && memcmp(sendCmd, idle, sizeof(idle)) == 0;
+    if (!skipIdle && !Netplay_LinkPushFrame(sendCmd))
     {
         // Idle transfers can be skipped when the bridge is applying backpressure.
         // Retain commands and defer callbacks that could overwrite them.

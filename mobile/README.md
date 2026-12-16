@@ -1,8 +1,30 @@
 # FireRed Link mobile development
 
-The mobile emulators use the released multiplayer ROM from commit
-`2d135803` and the existing version-1 Python world server. Windows keeps
-using its current bridge. No ROM or save data is included in either app.
+Use the [multiplayer kit from `3ff3d83`](https://github.com/Arda-Duzbeyaz/pokefirered/actions/runs/49846095305) with this Android build.
+Update the host's Python server and the desktop bridges too. Neither Android
+package includes a ROM or a save.
+
+## Multiplayer changes
+
+The top-left count includes you and everyone else in your world, up to 20
+trainers. Nearby players have names and distinct cap and jacket colours.
+Open **START → WATCH** in the field to follow battles across maps. Press
+Left or Right to change fights and B to leave. Others in your world can see
+your active battlers, levels, HP percentages, turn and last moves in singles.
+The WATCH screen is a live summary. It does not take a player slot in the
+battle or let viewers choose moves.
+
+Online battles send move data sooner and shorten the pauses after messages.
+Keep both games at normal speed.
+
+## Keep your save when changing builds
+
+Save in-game and keep the old app and ROM until you have checked your
+progress in the new build. Android stores saves separately for each app
+and each ROM hash. **Save progress** writes to the app's private storage.
+It does not export a file. If you already have a copy of your latest
+`.sav`, open the patched ROM, choose **Menu → Import Save** and then
+**Continue**. Check your team and position. Avoid loading an old save state.
 
 ## Android installation
 
@@ -16,7 +38,7 @@ using its current bridge. No ROM or save data is included in either app.
    while playing.
 3. Open FireRed Link, tap **Open ROM**, and import the patched GBA file from
    the matching multiplayer kit. Start or continue a game.
-4. Open **Menu → Multiplayer** and connect to **100.70.120.34**, port **8765**. Enter an
+4. Open **Menu → Multiplayer** and use the host's Tailscale IPv4 address and port **8765**. Enter an
    individual trainer name of up to seven letters, numbers, underscores or
    hyphens. Avatar 0 and 1 select the two sprite appearances.
 5. Find each other on the same in-game map. Face an adjacent trainer and press
@@ -59,8 +81,8 @@ rules and collision, so this work retains the existing simultaneous
 empty-tile collision limitation.
 
 Read and write access to emulator memory stays inside the emulator frame
-loop. All three mailbox identifiers and layout versions must match before
-any RAM is modified. Network calls use nonblocking sockets. Loading a saved
+loop. The presence, cable and direct invitation mailboxes must all match before
+any RAM is modified. The extended roster has its own version and size checks. Network calls use nonblocking sockets. Loading a saved
 state ends any active link rather than replaying stale network frames.
 
 ## Build Android

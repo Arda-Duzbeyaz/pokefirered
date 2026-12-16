@@ -68,7 +68,8 @@ of loading a save state from the old version.
 
 ### Names, outfits and live battles
 
-The counter includes you and trainers on other maps. Names come from the
+The top-left counter stays visible when watching a battle. It includes you
+and trainers on other maps. Names come from the
 multiplayer connection settings. Each connected trainer gets a unique
 cap and jacket combination.
 
@@ -78,6 +79,10 @@ EXIT row while online. B and START still close the menu. The view shows
 active battlers, HP percentages, levels, turn and last moves in singles.
 It works across maps and uses no Cable Club slots. Anyone in this world
 can see this information while a player battles.
+
+Online battles automatically shorten the gaps between moves. Both players
+should use the updated build. You still have the full time to pick a move.
+Leave the emulator at normal speed so both games can keep up.
 
 On a Windows Tailscale host, run **netplay\start-server.bat -Tailscale**
 and share the address it prints with the players. Keep the original

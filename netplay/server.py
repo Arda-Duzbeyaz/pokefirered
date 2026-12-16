@@ -48,6 +48,7 @@ LINK_CONTINUATION_TIMEOUT = 15.0
 LINK_SAVE_TIMEOUT = 90.0
 DIRECT_LINK_TYPES = {"battle": 0x2233, "trade": 0x1133}
 WRITE_TIMEOUT = 5.0
+SPECTATOR_BUFFER_LIMIT = 64 * 1024
 WORLD_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
@@ -468,6 +469,20 @@ class WorldServer:
         row = self.db.execute("SELECT * FROM players WHERE player_id = ?", (player_id,)).fetchone()
         return self._public_player(row)
 
+    def _publish_battle_view(self, session: ClientSession, data: str) -> None:
+        if session.battle_view == data:
+            return
+        session.battle_view = data
+        message = {"type": "player_state", "player": self._player_by_id(session.player_id)}
+        # A slow spectator must never hold up the next cable command. Each
+        # view is complete, so a lagging reader can catch up on the next
+        # update or its periodic world snapshot. Bound outstanding writes.
+        for peer in self.sessions.values():
+            if peer is session or peer.world_id != session.world_id:
+                continue
+            if peer.writer.transport.get_write_buffer_size() < SPECTATOR_BUFFER_LIMIT:
+                self._write(peer.writer, message)
+
     async def _end_link_session(self, session_id: str, reason: str) -> None:
         link = self.link_sessions.pop(session_id, None)
         if link is None:
@@ -480,6 +495,8 @@ class WorldServer:
                 peer.last_link_type = link.link_type
                 peer.last_link_player_count = len(link.player_ids)
                 peer.last_link_slot = link.slots[player_id]
+                if link.link_type == 0x2211:
+                    self._publish_battle_view(peer, "")
         notification = {
             "type": "link_end",
             "sessionId": session_id,
@@ -792,11 +809,7 @@ class WorldServer:
                     other = next(pid for pid in link.player_ids if pid != session.player_id)
                     opponent = self.sessions[other].colour + 1
                 data = data[:6] + f"{opponent:02x}" + data[8:]
-            if session.battle_view != data:
-                session.battle_view = data
-                await self._broadcast(session.world_id, {
-                    "type": "player_state", "player": self._player_by_id(session.player_id)
-                }, exclude_player_id=session.player_id)
+            self._publish_battle_view(session, data)
             return True
         if message_type == "heartbeat":
             await self._expire_battle_invitations()

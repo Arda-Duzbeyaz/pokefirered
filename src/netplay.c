@@ -566,6 +566,8 @@ bool8 Netplay_LinkBegin(u16 linkType)
 
 void Netplay_LinkEnd(void)
 {
+    if (gNetplayLinkMailbox.requestedLinkType == LINKTYPE_BATTLE)
+        gNetplayRoster.localBattle.count = 0;
     gNetplayLinkMailbox.gameFlags = 0;
     gNetplayLinkMailbox.requestedLinkType = 0;
     gNetplayLinkMailbox.playerSlot = 0xFF;
@@ -936,4 +938,9 @@ void Netplay_OpenWatch(void)
     task = CreateTask(Task_Watch, 80);
     gTasks[task].data[0] = window;
     gTasks[task].data[1] = -1;
+}
+
+bool8 Netplay_IsWatching(void)
+{
+    return FuncIsActiveTask(Task_Watch);
 }
