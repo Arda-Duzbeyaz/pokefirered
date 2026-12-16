@@ -1,6 +1,6 @@
 # Development status — FireRed multiplayer
 
-Updated: 10 December 2026
+Updated 16 December 2026
 
 Primary development branch: `multiplayer/unified-development`.
 This branch consolidates `multiplayer/phase-2-link-sessions` (8a54579c)
@@ -8,6 +8,17 @@ and `multiplayer/online-foundation` (4ef8184e); both original branches
 are retained. The common history contains the GDB resume/diagnostic fixes.
 
 ## Current branch milestones
+
+- Local tests displayed 19 remote trainers with nameplates, outfit colours
+  and an online count. The server rejected a 21st connection and made
+  room for a replacement when another player disconnected.
+- A third emulator watched a real mGBA versus VBA-M battle through
+  START → WATCH. It displayed both trainers, active Pokémon, Mega Punch and
+  the resulting HP change. The view is a live summary with party icons.
+- In a local two-core test, the time from accepting an invitation until both
+  players could choose actions fell from 1,217 to 833 emulated frames using
+  the new bridge with both ROMs. Network latency and device performance
+  affect timing. Physical phones and 20 simultaneous phones remain untested.
 
 - Face an adjacent online trainer and press A to offer a Single Battle or
   trade. The invited trainer can accept or decline. The server reserves

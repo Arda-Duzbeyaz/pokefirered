@@ -118,6 +118,18 @@ class MobileBridgeTests(unittest.TestCase):
         self.until(lambda: self.red.get(ROSTER + 356) == 0)
         self.assertEqual(self.red.get(ROSTER + 388), target)
 
+    def test_leaving_the_world_clears_counter_labels_and_battle(self):
+        self.red.put(ROSTER, "<IHH", 0x54534F52, 1, 420)
+        self.blue.put(ROSTER, "<IHH", 0x54534F52, 1, 420)
+        self.until(lambda: self.red.get(ROSTER + 8, "<B") == 2)
+        self.red.put(ROSTER + 388, "<I", self.red.get(PRESENCE + 36))
+        self.blue.put(ROSTER + 392, "<BB", 2, 3)
+        self.until(lambda: self.red.get(ROSTER + 360, "<B") == 2)
+        self.red.bridge.firered_disconnect()
+        self.red.frame()
+        self.assertEqual(bytes(self.red.ram[ROSTER + 8:ROSTER + 388]), bytes(380))
+        self.assertEqual(bytes(self.red.ram[PRESENCE + 28:PRESENCE + 64]), bytes(36))
+
     def test_twenty_players_and_legacy_memory_guard(self):
         self.red.put(ROSTER, "<IHH", 0x54534F52, 1, 420)
         self.blue.put(ROSTER, "<IHHI", 0x54534F52, 2, 420, 0x12345678)

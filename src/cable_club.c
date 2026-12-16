@@ -651,7 +651,7 @@ static void Task_StartWiredCableClubBattle(u8 taskId)
             task->tState++;
         break;
     case 2:
-        if (++task->tTimer > 20)
+        if (Netplay_LinkCanStart() || ++task->tTimer > 20)
             task->tState++;
         break;
     case 3:

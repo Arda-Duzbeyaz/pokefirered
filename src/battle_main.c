@@ -18,6 +18,7 @@
 #include "help_system.h"
 #include "item.h"
 #include "link.h"
+#include "netplay.h"
 #include "link_rfu.h"
 #include "load_save.h"
 #include "m4a.h"
@@ -2203,6 +2204,8 @@ void BeginBattleIntro(void)
 static void BattleMainCB1(void)
 {
     gBattleMainFunc();
+    if (gBattleMainFunc == TryDoEventsBeforeFirstTurn || gNetplayRoster.localBattle.count)
+        Netplay_PublishBattle();
 
     for (gActiveBattler = 0; gActiveBattler < gBattlersCount; gActiveBattler++)
         gBattlerControllerFuncs[gActiveBattler]();
@@ -2651,6 +2654,14 @@ static void BattleIntroDrawPartySummaryScreens(void)
     if (gBattleControllerExecFlags)
         return;
 
+    // Both players have already seen the teams on the VS screen and
+    // accepted the challenge. Keep the controller barrier and ball throws.
+    if ((gBattleTypeFlags & BATTLE_TYPE_LINK) && Netplay_LinkCanStart())
+    {
+        gBattleMainFunc = BattleIntroOpponentSendsOutMonAnimation;
+        return;
+    }
+
     if (gBattleTypeFlags & BATTLE_TYPE_TRAINER)
     {
         for (i = 0; i < PARTY_SIZE; i++)
@@ -2783,7 +2794,10 @@ static void BattleIntroRecordMonsToDex(void)
                                    | BATTLE_TYPE_OLD_MAN_TUTORIAL
                                    | BATTLE_TYPE_LEGENDARY)))
                 HandleSetPokedexFlag(SpeciesToNationalPokedexNum(gBattleMons[gActiveBattler].species), FLAG_SET_SEEN, gBattleMons[gActiveBattler].personality);
-        gBattleMainFunc = BattleIntroPrintPlayerSendsOut;
+        if ((gBattleTypeFlags & BATTLE_TYPE_LINK) && Netplay_LinkCanStart())
+            gBattleMainFunc = BattleIntroPlayerSendsOutMonAnimation;
+        else
+            gBattleMainFunc = BattleIntroPrintPlayerSendsOut;
     }
 }
 

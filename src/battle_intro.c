@@ -1,4 +1,5 @@
 #include "global.h"
+#include "netplay.h"
 #include "gflib.h"
 #include "battle.h"
 #include "battle_anim.h"
@@ -394,6 +395,7 @@ static void BattleIntroSlide3(u8 taskId)
 static void BattleIntroSlideLink(u8 taskId)
 {
     s32 i;
+    bool8 quick = Netplay_LinkCanStart();
 
     if (gTasks[taskId].data[0] > 1 && !gTasks[taskId].data[4])
     {
@@ -401,8 +403,8 @@ static void BattleIntroSlideLink(u8 taskId)
 
         if (var0 || gBattle_BG1_X < 80)
         {
-            gBattle_BG1_X += 3;
-            gBattle_BG2_X -= 3;
+            gBattle_BG1_X += quick ? 6 : 3;
+            gBattle_BG2_X -= quick ? 6 : 3;
         }
         else
         {
@@ -414,7 +416,7 @@ static void BattleIntroSlideLink(u8 taskId)
     switch (gTasks[taskId].data[0])
     {
     case 0:
-        gTasks[taskId].data[2] = 32;
+        gTasks[taskId].data[2] = quick ? 8 : 32;
         ++gTasks[taskId].data[0];
         break;
     case 1:
@@ -430,7 +432,7 @@ static void BattleIntroSlideLink(u8 taskId)
         }
         break;
     case 2:
-        gBattle_WIN0V -= 0xFF;
+        gBattle_WIN0V -= quick ? 0x1FE : 0xFF;
         if ((gBattle_WIN0V & 0xFF00) == 0x3000)
         {
             ++gTasks[taskId].data[0];
@@ -443,7 +445,7 @@ static void BattleIntroSlideLink(u8 taskId)
         if (gBattle_WIN0V & 0xFF00)
             gBattle_WIN0V -= 0x3FC;
         if (gTasks[taskId].data[2])
-            gTasks[taskId].data[2] -= 2;
+            gTasks[taskId].data[2] -= quick ? 4 : 2;
         // Scanline settings have already been set in CB2_InitBattleInternal()
         for (i = 0; i < 80; ++i)
             gScanlineEffectRegBuffers[gScanlineEffect.srcBuffer][i] = gTasks[taskId].data[2];
