@@ -11,6 +11,8 @@ sdk=$(xcrun --sdk iphoneos --show-sdk-version)
 compat="$root/mobile/ios/xcode26.diff"
 case "$sdk" in
     26.5*)
+        # Use Delta's bundled ModernIcon on this SDK. The metadata
+        # adjustment applies to Xcode's mapping source files only.
         if ! git apply --reverse --check --quiet "$compat"; then
             git apply "$compat"
         fi

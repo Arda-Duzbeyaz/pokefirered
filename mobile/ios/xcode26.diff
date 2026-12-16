@@ -1,3 +1,73 @@
+diff --git a/Delta.xcodeproj/project.pbxproj b/Delta.xcodeproj/project.pbxproj
+index ec2f0b7..6a149da 100644
+--- a/Delta.xcodeproj/project.pbxproj
++++ b/Delta.xcodeproj/project.pbxproj
+@@ -2413,7 +2413,6 @@
+ 			isa = PBXResourcesBuildPhase;
+ 			buildActionMask = 2147483647;
+ 			files = (
+-				D53BE5FF2E873E6B0012DE0F /* MicrochipIcon.icon in Resources */,
+ 				D5D797E9298DCC7300738869 /* cheatbase.zip in Resources */,
+ 				8F8EC06E0F050E6037F16DA3 /* CRT.cikernel in Resources */,
+ 				30D8DB9E1FF2D1B1E7BEE6AC /* CRTCurved.cikernel in Resources */,
+@@ -2422,7 +2421,6 @@
+ 				BFFA71E21AAC406100EE9DD1 /* Main.storyboard in Resources */,
+ 				D5B6F5D52D6FC23E0061C365 /* FollowUsFooterView.xib in Resources */,
+ 				D5AE76C62C2B7F3D0086471B /* Icons.xcassets in Resources */,
+-				82F450AB2E6A1CD00097CE1C /* AppIcon.icon in Resources */,
+ 				D5AE76CD2C2B81870086471B /* AltIcons.plist in Resources */,
+ 				CA0101012F8E000100000002 /* CheatIcons.plist in Resources */,
+ 				BF6BF3211EB82362008E83CD /* GamesDatabase.storyboard in Resources */,
+@@ -3146,7 +3144,7 @@
+ 			isa = XCBuildConfiguration;
+ 			baseConfigurationReference = C786AF1D2DDB6223BE2063CC /* Pods-Delta.debug.xcconfig */;
+ 			buildSettings = {
+-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
++				ASSETCATALOG_COMPILER_APPICON_NAME = ModernIcon;
+ 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+ 				CLANG_ENABLE_MODULES = YES;
+ 				CLANG_MODULES_AUTOLINK = NO;
+@@ -3218,7 +3216,7 @@
+ 			isa = XCBuildConfiguration;
+ 			baseConfigurationReference = A19FF50F55441BC2B2248241 /* Pods-Delta.release.xcconfig */;
+ 			buildSettings = {
+-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
++				ASSETCATALOG_COMPILER_APPICON_NAME = ModernIcon;
+ 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+ 				CLANG_ENABLE_MODULES = YES;
+ 				CLANG_MODULES_AUTOLINK = NO;
+diff --git a/Delta/Database/Model/Migrations/Delta11ToDelta13.xcmappingmodel/xcmapping.xml b/Delta/Database/Model/Migrations/Delta11ToDelta13.xcmappingmodel/xcmapping.xml
+index 489ae71..87cafc4 100644
+--- a/Delta/Database/Model/Migrations/Delta11ToDelta13.xcmappingmodel/xcmapping.xml
++++ b/Delta/Database/Model/Migrations/Delta11ToDelta13.xcmappingmodel/xcmapping.xml
+@@ -10,9 +10,9 @@
+             <plist version="1.0">
+                 <dict>
+                     <key>NSPersistenceFrameworkVersion</key>
+-                    <integer>1629</integer>
++                    <integer>1526</integer>
+                     <key>NSPersistenceMaximumFrameworkVersion</key>
+-                    <integer>1629</integer>
++                    <integer>1526</integer>
+                     <key>NSStoreModelVersionChecksumKey</key>
+                     <string>bMpud663vz0bXQE24C6Rh4MvJ5jVnzsD2sI3njZkKbc=</string>
+                     <key>NSStoreModelVersionHashes</key>
+diff --git a/Delta/Database/Model/Migrations/Delta12ToDelta13.xcmappingmodel/xcmapping.xml b/Delta/Database/Model/Migrations/Delta12ToDelta13.xcmappingmodel/xcmapping.xml
+index 3390896..179fbc9 100644
+--- a/Delta/Database/Model/Migrations/Delta12ToDelta13.xcmappingmodel/xcmapping.xml
++++ b/Delta/Database/Model/Migrations/Delta12ToDelta13.xcmappingmodel/xcmapping.xml
+@@ -10,9 +10,9 @@
+             <plist version="1.0">
+                 <dict>
+                     <key>NSPersistenceFrameworkVersion</key>
+-                    <integer>1629</integer>
++                    <integer>1526</integer>
+                     <key>NSPersistenceMaximumFrameworkVersion</key>
+-                    <integer>1629</integer>
++                    <integer>1526</integer>
+                     <key>NSStoreModelVersionChecksumKey</key>
+                     <string>bMpud663vz0bXQE24C6Rh4MvJ5jVnzsD2sI3njZkKbc=</string>
+                     <key>NSStoreModelVersionHashes</key>
 diff --git a/Delta/Emulation/GameViewController.swift b/Delta/Emulation/GameViewController.swift
 index 37913d3..040915d 100644
 --- a/Delta/Emulation/GameViewController.swift
