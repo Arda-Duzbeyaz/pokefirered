@@ -1,0 +1,367 @@
+diff --git a/Delta/Emulation/GameViewController.swift b/Delta/Emulation/GameViewController.swift
+index 37913d3..040915d 100644
+--- a/Delta/Emulation/GameViewController.swift
++++ b/Delta/Emulation/GameViewController.swift
+@@ -271,18 +271,6 @@ class GameViewController: DeltaCore.GameViewController
+     private var coverView: CoverView?
+     private var isShowingCover = false
+     
+-    @available(iOS 27.1, *)
+-    private var previousHingeStatus: UIHinge.Status? {
+-        get {
+-            guard let rawStatus = _previousHingeStatus else { return nil }
+-            return UIHinge.Status(rawValue: rawStatus)
+-        }
+-        set {
+-            _previousHingeStatus = newValue?.rawValue
+-        }
+-    }
+-    private var _previousHingeStatus: Int?
+-    
+     // Sustain Buttons
+     private var isSelectingSustainedButtons = false
+     private var sustainInputsMapping: SustainInputsMapping?
+@@ -302,13 +290,6 @@ class GameViewController: DeltaCore.GameViewController
+     private var isPreparingAchievements = false
+     private var hasGameAchievements: Bool? // nil until RetroAchievements finishes loading the game
+     
+-    @available(iOS 27.0, *)
+-    private var displayRegistration: UISceneAccessoryRegistration? {
+-        get { _displayRegistration as? UISceneAccessoryRegistration }
+-        set { _displayRegistration = newValue }
+-    }
+-    private var _displayRegistration: AnyObject?
+-    
+     // iOS 27+: Passed to our scene accessory, so we can recognize the external display scene the system presents for this window.
+     private let externalDisplayIdentifier = UUID().uuidString
+     
+@@ -558,16 +539,6 @@ extension GameViewController
+         self.handoffPlaceholderView.activityIndicatorView.color = .white
+         self.view.insertSubview(self.handoffPlaceholderView, aboveSubview: self.gameView)
+         
+-        if #available(iOS 27.1, *)
+-        {
+-            // Cover
+-            
+-            let hingeInteraction = UIHingeInteraction { [weak self] interaction, update in
+-                self?.hingeDidUpdate(update)
+-            }
+-            self.view.addInteraction(hingeInteraction)
+-        }
+-        
+         // Full Screen button
+         var fullScreenButtonConfiguration: UIButton.Configuration
+         if #available(iOS 26, *)
+@@ -644,18 +615,6 @@ extension GameViewController
+         ])
+         
+         self.updateControllers()
+-        
+-        // Register the accessory so the system can present this content on an external display.
+-        if #available(iOS 27.0, *)
+-        {
+-            let configuration = UISceneConfiguration()
+-            configuration.sceneClass = ExternalDisplayScene.self
+-            configuration.delegateClass = ExternalDisplaySceneDelegate.self
+-            
+-            let accessory = UISceneAccessory.externalNonInteractive(sceneConfiguration: configuration, userInfo: self.externalDisplayIdentifier)
+-            self.displayRegistration = self.registerSceneAccessory(accessory)
+-            self.displayRegistration?.isEnabled = Settings.supportsExternalDisplays
+-        }
+     }
+     
+     override func viewDidAppear(_ animated: Bool)
+@@ -674,20 +633,6 @@ extension GameViewController
+             // We have priority, so replace whatever is currently on external display.
+             self.connectExternalDisplay(for: scene)
+         }
+-        
+-        if #available(iOS 27.1, *), self.previousHingeStatus == nil
+-        {
+-            if self.view.traitCollection.horizontalSizeClass == .compact
+-            {
+-                // Device has compact width, so assume we're using outer display (and thus closed).
+-                self.previousHingeStatus = .closed
+-            }
+-            else
+-            {
+-                // Otherwise default to `partiallyOpen` so we're definitely notified if device is closed.
+-                self.previousHingeStatus = .partiallyOpen
+-            }
+-        }
+     }
+     
+     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator)
+@@ -1965,25 +1910,6 @@ private extension GameViewController
+         self.setNeedsUpdateOfSupportedInterfaceOrientations()
+         self.parent?.setNeedsUpdateOfSupportedInterfaceOrientations() // LaunchViewController
+     }
+-    
+-    /// UIHingeInteraction
+-    func hingeDidUpdate(_ update: UIHingeInteraction.Update)
+-    {
+-        guard self.game != nil else { return }
+-        guard let hinge = update.hinge, hinge.status != .unknown else { return }
+-        
+-        guard self.previousHingeStatus != hinge.status else { return }
+-        self.previousHingeStatus = hinge.status
+-        
+-        if hinge.status == .closed
+-        {
+-            self.hingeDidClose()
+-        }
+-        else
+-        {
+-            self.hingeDidOpen()
+-        }
+-    }
+ }
+ 
+ extension GameViewController: CoverViewDelegate
+@@ -3028,12 +2954,6 @@ private extension GameViewController
+             
+         case .pauseWhileInactive: self.automaticallyPausesWhileInactive = Settings.pauseWhileInactive
+         case .supportsExternalDisplays:
+-            if #available(iOS 27.0, *)
+-            {
+-                // Update before checking for a connected scene, so the system knows whether to present the accessory when a display connects.
+-                self.displayRegistration?.isEnabled = Settings.supportsExternalDisplays
+-            }
+-            
+             // May return nil if Settings.supportsExternalDisplays is false
+             // guard let externalDisplayScene = UIApplication.shared.externalDisplayScene else { break }
+             
+diff --git a/Delta/Pause Menu/Events/EventDetailView.swift b/Delta/Pause Menu/Events/EventDetailView.swift
+index 590375f..991bc47 100644
+--- a/Delta/Pause Menu/Events/EventDetailView.swift	
++++ b/Delta/Pause Menu/Events/EventDetailView.swift	
+@@ -18,16 +18,16 @@ struct EventDetailView: View
+     @Environment(\.dismiss)
+     private var dismiss
+     
+-    @State
++    @SwiftUI.State
+     private var isDownloadingEvent: Bool = false
+     
+-    @State
++    @SwiftUI.State
+     private var downloadError: Error?
+     
+-    @State
++    @SwiftUI.State
+     private var isShowingErrorAlert: Bool = false
+     
+-    @State
++    @SwiftUI.State
+     private var isShowingConfirmationAlert: Bool = false
+ 
+     var body: some View {
+diff --git a/Delta/Pause Menu/FireRedConnectionView.swift b/Delta/Pause Menu/FireRedConnectionView.swift
+index 384ea3b..68215c8 100644
+--- a/Delta/Pause Menu/FireRedConnectionView.swift	
++++ b/Delta/Pause Menu/FireRedConnectionView.swift	
+@@ -73,12 +73,12 @@ private final class ServerCheck: ObservableObject {
+ struct FireRedConnectionView: View {
+     private let close: (Bool) -> Void
+     @StateObject private var probe = ServerCheck()
+-    @State private var server = FireRedConnectionView.savedServer
+-    @State private var name = UserDefaults.standard.string(forKey: "FireRedTrainer") ?? ""
+-    @State private var avatar = UserDefaults.standard.string(forKey: "FireRedAvatar") == "1" ? 1 : 0
+-    @State private var status = GBAEmulatorBridge.fireRedStatus()
+-    @State private var peers = GBAEmulatorBridge.fireRedPeerCount()
+-    @State private var error: String?
++    @SwiftUI.State private var server = FireRedConnectionView.savedServer
++    @SwiftUI.State private var name = UserDefaults.standard.string(forKey: "FireRedTrainer") ?? ""
++    @SwiftUI.State private var avatar = UserDefaults.standard.string(forKey: "FireRedAvatar") == "1" ? 1 : 0
++    @SwiftUI.State private var status = GBAEmulatorBridge.fireRedStatus()
++    @SwiftUI.State private var peers = GBAEmulatorBridge.fireRedPeerCount()
++    @SwiftUI.State private var error: String?
+ 
+     init(close: @escaping (Bool) -> Void) {
+         self.close = close
+diff --git a/Delta/Pause Menu/Menu/PauseView.swift b/Delta/Pause Menu/Menu/PauseView.swift
+index 3d62fd0..f2a8bc4 100644
+--- a/Delta/Pause Menu/Menu/PauseView.swift	
++++ b/Delta/Pause Menu/Menu/PauseView.swift	
+@@ -139,29 +139,7 @@ struct PauseView: View
+             }
+             .frame(maxWidth: .infinity, maxHeight: .infinity) // Fill proposed frame with ScrollView.
+             
+-            if #available(iOS 27.1, *), horizontalSizeClass == .regular
+-            {
+-                // For some reason ArrangementView breaks PauseView on outer display,
+-                // so also make sure horizontalSizeClass is regular as workaround.
+-                
+-                ArrangementView {
+-                    
+-                    // If no division, explicitly set this View's size to 0
+-                    // If there is a division, set the size to regionSize
+-                    Color.clear
+-                        .frame(width: context.regionsCount == 1 ? 0.0 : context.regionSize.width)
+-                        .frame(height: context.regionsCount == 1 ? 0.0 : context.regionSize.height)
+-                        .splitArrangementFixedLayoutSize()
+-                    
+-                } secondary: {
+-                    scrollView
+-                }
+-                .arrangementViewStyle(.split)
+-            }
+-            else
+-            {
+-                scrollView
+-            }
++            scrollView
+         }
+         .ignoresSafeArea(edges: [.top, .bottom])
+         .navigationTitle(Text("")) // HACK: Fixes UI glitch when transitioning to SaveStatesViewController.
+diff --git a/Delta/Pause Menu/Menu/ReservedRegionsContext.swift b/Delta/Pause Menu/Menu/ReservedRegionsContext.swift
+index 92a48c9..4b62ce0 100644
+--- a/Delta/Pause Menu/Menu/ReservedRegionsContext.swift	
++++ b/Delta/Pause Menu/Menu/ReservedRegionsContext.swift	
+@@ -17,17 +17,6 @@ struct ReservedRegionsContext
+     
+     init(geometry: GeometryProxy)
+     {
+-        if #available(iOS 27.1, *)
+-        {
+-            let regions = geometry.reservedRegions(kind: .division)
+-            self.regionsCount = regions.count + 1
+-            
+-            if let region = regions.first
+-            {
+-                self.dividerSize = region.frame.size
+-            }
+-        }
+-        
+         if geometry.size.height > geometry.size.width
+         {
+             // Portrait (full width, half height)
+diff --git a/Delta/Purchases/CommissionManager.swift b/Delta/Purchases/CommissionManager.swift
+index eda63e6..fb7d8b1 100644
+--- a/Delta/Purchases/CommissionManager.swift
++++ b/Delta/Purchases/CommissionManager.swift
+@@ -77,15 +77,7 @@ extension CommissionManager
+         case .appStore, .testFlight, .other, .web:
+             // Installed via App Store/TestFlight (or App Review for `other`), so request token via ExternalPurchaseCustomLink.
+             
+-            if #available(iOS 27.2, *)
+-            {
+-                guard let token = try await ExternalPurchaseCustomLink.token(for: .withinApp) else {
+-                    Logger.main.error("Unknown error generating .withinApp commission token, returning nil.")
+-                    return nil
+-                }
+-                encodedToken = token.value
+-            }
+-            else if #available(iOS 18.1, *)
++            if #available(iOS 18.1, *)
+             {
+                 guard let token = try await ExternalPurchaseCustomLink.token(for: "IN_APP") else {
+                     Logger.main.error("Unknown error generating IN_APP commission token, returning nil.")
+diff --git a/Delta/Scenes/ExternalDisplaySceneDelegate.swift b/Delta/Scenes/ExternalDisplaySceneDelegate.swift
+index 8ec6521..a2fcc5b 100644
+--- a/Delta/Scenes/ExternalDisplaySceneDelegate.swift
++++ b/Delta/Scenes/ExternalDisplaySceneDelegate.swift
+@@ -54,12 +54,6 @@ class ExternalDisplaySceneDelegate: UIResponder, UIWindowSceneDelegate
+         guard let externalDisplayScene = scene as? ExternalDisplayScene else { return }
+         self.scene = externalDisplayScene
+         
+-        if #available(iOS 27.0, *)
+-        {
+-            // GameViewController passes its identifier when registering its scene accessory.
+-            externalDisplayScene.accessoryIdentifier = connectionOptions.sceneAccessoryUserInfo as? String
+-        }
+-        
+         // If we don't attach a window, iOS won't show the scene.
+         if Settings.supportsExternalDisplays
+         {
+diff --git a/Delta/Settings/AudioObserver.swift b/Delta/Settings/AudioObserver.swift
+index 397689c..0064841 100644
+--- a/Delta/Settings/AudioObserver.swift
++++ b/Delta/Settings/AudioObserver.swift
+@@ -41,14 +41,7 @@ class AudioObserver
+             return
+         }
+         
+-        self.sessionObservations = [
+-            NotificationCenter.default.addObserver(of: AVAudioSession.sharedInstance(), for: AVAudioSession.DidBecomeActiveMessage.self) { _ in
+-                self.isSessionActive = true
+-            },
+-            NotificationCenter.default.addObserver(of: AVAudioSession.sharedInstance(), for: AVAudioSession.DidBecomeInactiveMessage.self) { _ in
+-                self.isSessionActive = false
+-            }
+-        ]
++        self.sessionObservations = []
+     }
+ }
+ 
+diff --git a/Delta/Settings/Controller Skins/DownloadableSkinsView.swift b/Delta/Settings/Controller Skins/DownloadableSkinsView.swift
+index 019dec8..d09d90a 100644
+--- a/Delta/Settings/Controller Skins/DownloadableSkinsView.swift	
++++ b/Delta/Settings/Controller Skins/DownloadableSkinsView.swift	
+@@ -241,10 +241,10 @@ struct DownloadableSkinsView: View
+     var system: System
+     var traits: DeltaCore.ControllerSkin.Traits
+     
+-    @State
++    @SwiftUI.State
+     private var viewModel = ViewModel()
+     
+-    @State
++    @SwiftUI.State
+     private var skinToDownload: Skin?
+     
+     @Environment(\.dismiss)
+@@ -287,7 +287,7 @@ struct DownloadableSkinsView: View
+             } message: { error in
+                 Text(error.localizedDescription)
+             }
+-            .alert("Download “\(skinToDownload?.name ?? "")”?", item: $skinToDownload) { skin in
++            .alert("Download “\(skinToDownload?.name ?? "")”?", isPresented: Binding(get: { skinToDownload != nil }, set: { if !$0 { skinToDownload = nil } }), presenting: skinToDownload) { skin in
+                 Button("Download") {
+                     Task {
+                         // Return to skin picker, which now lists the new skin.
+diff --git a/Delta/Settings/Patreon/ManageDonationView.swift b/Delta/Settings/Patreon/ManageDonationView.swift
+index 8d7334f..c7bbe0e 100644
+--- a/Delta/Settings/Patreon/ManageDonationView.swift
++++ b/Delta/Settings/Patreon/ManageDonationView.swift
+@@ -11,25 +11,25 @@ import StoreKit
+ 
+ struct ManageDonationView: View
+ {
+-    @State
++    @SwiftUI.State
+     private var service: PurchaseManager.Service = .iap
+     
+-    @State
++    @SwiftUI.State
+     private var activeDonation: PurchaseManager.Donation?
+     
+     @Environment(\.openURL)
+     private var openURL
+     
+-    @State
++    @SwiftUI.State
+     private var isManagingIAPSubscription: Bool = false
+     
+-    @State
++    @SwiftUI.State
+     private var isShowingErrorAlert: Bool = false
+     
+-    @State
++    @SwiftUI.State
+     private var patreonError: Error? = nil
+     
+-    @State
++    @SwiftUI.State
+     private var isShowingSigningOutAlert: Bool = false
+     
+     var body: some View {
+@@ -90,7 +90,7 @@ struct ManageDonationView: View
+                 Button("Unlink Account", action: signOut)
+             }
+         }
+-        .alert("Unable to Unlink Patreon Account", item: $patreonError, actions: { error in
++        .alert("Unable to Unlink Patreon Account", isPresented: Binding(get: { patreonError != nil }, set: { if !$0 { patreonError = nil } }), presenting: patreonError, actions: { error in
+             Button("OK") {}
+         }, message: { error in
+             Text(error.localizedDescription)

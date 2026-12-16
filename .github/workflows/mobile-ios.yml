@@ -5,7 +5,7 @@ on:
       runner:
         description: GitHub-hosted macOS image
         type: choice
-        options: [xcode-27, macos-15-intel, macos-26-intel, macos-15, macos-26]
+        options: [xcode-27, macos-26-intel, macos-26]
         default: xcode-27
   push:
     branches: [multiplayer/ios]
@@ -39,7 +39,7 @@ jobs:
           mobile/prepare.sh core-tests "$RUNNER_TEMP/cores"
           mobile/tests/run.sh "$RUNNER_TEMP/cores" --mixed-cores
   ipa:
-    runs-on: ${{ inputs.runner || 'xcode-27' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -47,11 +47,13 @@ jobs:
         run: |
           git lfs install
           # The Delta scheme uses its checked-in model classes. No Homebrew step.
-          # Delta 2.0.2 references SDK 27.2 APIs even on older deployment targets.
+          # Build on either pool. Prefer SDK 27.2 when available.
           if [[ -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
             export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
-            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          else
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
           fi
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: Prepare pinned Delta and GBA core sources

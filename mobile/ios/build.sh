@@ -5,6 +5,19 @@ out=$(cd "$out" && pwd)
 root=$(cd "$(dirname "$0")/../.." && pwd)
 revision=$(git -C "$root" rev-parse HEAD)
 cd "$out/delta"
+# The pinned Delta release also targets newer APIs. Use its conventional
+# display and pause layouts on the older builder, leaving the bridge intact.
+sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+compat="$root/mobile/ios/xcode26.diff"
+case "$sdk" in
+    26.5*)
+        if ! git apply --reverse --check --quiet "$compat"; then
+            git apply "$compat"
+        fi
+        ;;
+    27.2*) ;;
+    *) echo "Unsupported iPhone SDK $sdk. Use Xcode 26.6 or 27.2." >&2; exit 1 ;;
+esac
 xcodebuild -quiet -workspace Delta.xcworkspace -scheme Delta -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/derived" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
@@ -33,6 +46,7 @@ cat > "$licenses/SOURCE.txt" <<EOF
 FireRed Link is a modified build of Delta for private multiplayer games.
 Delta and modifications, pinned sources, patch files and build commands
 https://github.com/Arda-Duzbeyaz/pokefirered/tree/$revision/mobile
+iPhone SDK $sdk
 Upstream Delta https://github.com/rileytestut/Delta/tree/$(git rev-parse HEAD)
 EOF
 cd "$stage"
