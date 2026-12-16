@@ -136,7 +136,7 @@ struct FireRedConnectionView: View {
                     }
                     .pickerStyle(.segmented)
                 } footer: {
-                    Text("Use 1–7 letters, numbers, underscores or hyphens.")
+                    Text("Your name appears above your trainer. Use 1–7 letters, numbers, underscores or hyphens. Kanto assigns your outfit colours.")
                 }
 
                 Section {
@@ -183,7 +183,7 @@ struct FireRedConnectionView: View {
                         }
                     }
                 } footer: {
-                    Text("Keep playing while connected. Leaving the app or loading a save state ends a live battle or trade.")
+                    Text("Anyone in this world can watch your battle stats from START → WATCH. Leaving the app or loading a save state ends a live battle or trade.")
                 }
 
                 Section {

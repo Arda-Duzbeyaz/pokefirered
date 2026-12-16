@@ -92,6 +92,12 @@ struct Smoke: App {
             // The Delta core maps EWRAM after the 32 KiB of internal RAM.
             core.readMemory?(at: 0x8000 + 0x397e8 + 33, size: 1)?.first
         }
+        func rosterReady() -> Bool {
+            // The PC joined first, so its colour is zero. Bit 7 marks a live battle.
+            let count = core.readMemory?(at: 0x8000 + 0x39d78 + 8, size: 1)?.first
+            let tag = core.readMemory?(at: 0x8000 + 0x39d78 + 204, size: 8)
+            return count == 2 && tag == Data([0x50, 0x43, 0, 0, 0, 0, 0, 0x80])
+        }
         func waitForDesktop(_ stage: String) async throws {
             var previousStatus = ""
             for _ in 0..<500 {
@@ -101,10 +107,10 @@ struct Smoke: App {
                     trace(stage)
                     previousStatus = status
                 }
-                if GBAEmulatorBridge.fireRedPeerCount() == 1 && peerX() == 12 { return }
+                if GBAEmulatorBridge.fireRedPeerCount() == 1 && peerX() == 12 && rosterReady() { return }
                 try await Task.sleep(for: .milliseconds(20))
             }
-            try require(false, "No desktop peer. \(GBAEmulatorBridge.fireRedStatus())")
+            try require(false, "Missing desktop peer or battle tag. \(GBAEmulatorBridge.fireRedStatus())")
         }
         try require(GBAEmulatorBridge.configureFireRed(host: endpoint.host, port: Int(endpoint.port),
                                                       trainer: "IOS", avatar: 0), "Cannot configure")

@@ -17,16 +17,21 @@ from gdb_bridge import WorldConnection
 from server import WorldServer
 
 APP_ID = "org.fireredlink.smoke"
+# Two active battlers with public move, level and HP data on turn eight.
+BATTLE = struct.pack("<4BHHBBHHBB12x", 2, 8, 0, 0, 25, 33, 20, 75, 16, 17, 18, 60)
 
 
 def make_app(app):
     # Reuse the same original ARM boot program as the headless crossplay tests.
     os.environ["FIRERED_BRIDGE_SO"] = str(app / "Frameworks/GBADeltaCore.framework/GBADeltaCore")
     from mixed_cores import mailbox_program, PRESENCE, DIRECT
-    data = bytearray(DIRECT - PRESENCE + 40)
+    roster = DIRECT - PRESENCE + 40
+    data = bytearray(roster + 420)
     struct.pack_into("<IHHII8BI", data, 0, 0x4B4E544F, 4, 64, 2, 0, 1, 0, 4, 1, 37, 11, 15, 1, 0)
     struct.pack_into("<IHH", data, 0x40, 0x4B4C4E54, 6, 1320)
     struct.pack_into("<I", data, DIRECT - PRESENCE, 0x444C4E54)
+    struct.pack_into("<IHH", data, roster, 0x54534F52, 1, 420)
+    data[roster + 392:] = BATTLE
     program = bytearray(mailbox_program(data))
     program[0xAC:0xB0] = b"TEST"
     program[0xBD] = (-sum(program[0xA0:0xBD]) - 0x19) & 0xFF
@@ -62,10 +67,13 @@ async def run(device, screen, directory):
     keepalive = None
     try:
         await asyncio.to_thread(desktop.connect, (1, 0, 3, 1, 37, 12, 15, 1, 0))
+        # A different turn number lets the test distinguish the two directions.
+        desktop._send({"type": "battle_view", "data": (b"\x02\x09" + BATTLE[2:]).hex()})
         keepalive = asyncio.create_task(keep_desktop_online(desktop))
         os.environ["SIMCTL_CHILD_WORLD_PORT"] = str(port)
         print(await asyncio.to_thread(sim, "launch", device, APP_ID))
         online = []
+        received_battle = False
         departures = 0
         for _ in range(240):
             if keepalive.done():
@@ -73,9 +81,14 @@ async def run(device, screen, directory):
             for message in desktop.poll():
                 if message["type"] == "player_joined":
                     assert message["player"]["x"] == 11, message["type"]
+                    assert message["player"]["tag"] == "IOS"
+                    assert message["player"]["colour"] == 1
                     player_id = message["player"]["playerId"]
                     online.append(player_id)
                     print(f"{time.time():.3f} joined {player_id}", flush=True)
+                if message["type"] == "player_state" and message["player"].get("battleView"):
+                    assert message["player"]["battleView"] == BATTLE.hex()
+                    received_battle = True
                 if message["type"] == "player_left":
                     departures += 1
                     print(f"{time.time():.3f} left {message['playerId']}", flush=True)
@@ -86,11 +99,13 @@ async def run(device, screen, directory):
             if status.startswith("FAIL"):
                 raise RuntimeError(status)
             if status == "PASS" and departures >= 2:
+                assert received_battle, "Missing live battle from the iPhone bridge"
                 assert departures == len(online) == 2 and len(set(online)) == 1 and screen.exists(), (
                     f"Unexpected presence events. Joins {len(online)}, departures {departures}"
                 )
                 print("Simulator passed. Rendered GBA frames, round-tripped a 128 KiB save, "
-                      "met the desktop peer, paused, reconnected with the same ID and went offline.")
+                      "checked trainer tags, colours and battle sharing, paused, reconnected "
+                      "with the same ID and went offline.")
                 return
             await asyncio.sleep(.25)
         raise TimeoutError(f"Simulator status {status!r}. Joins {len(online)}, departures {departures}")
