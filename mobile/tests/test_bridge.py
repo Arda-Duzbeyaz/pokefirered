@@ -14,7 +14,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = Path(os.environ["FIRERED_BRIDGE_SO"]).resolve()
+sys.path.insert(0, str(ROOT / "netplay"))
+from gdb_bridge import WorldConnection
 PRESENCE, LINK, DIRECT = 0x397E8, 0x39828, 0x39D50
+
+
+ROSTER = DIRECT + 40
 
 
 class Core:
@@ -58,6 +63,9 @@ class Core:
 
 
 class MobileBridgeTests(unittest.TestCase):
+    def make_core(self, name, x):
+        return Core(self.temp.name, name, x)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -70,8 +78,8 @@ class MobileBridgeTests(unittest.TestCase):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         self.addCleanup(self.stopServer)
-        self.red = Core(self.temp.name, "RED", 11)
-        self.blue = Core(self.temp.name, "BLUE", 12)
+        self.red = self.make_core("RED", 11)
+        self.blue = self.make_core("BLUE", 12)
         for core in (self.red, self.blue):
             core.start(self.port)
             self.addCleanup(core.bridge.firered_disconnect)
@@ -91,6 +99,38 @@ class MobileBridgeTests(unittest.TestCase):
             time.sleep(.009)
         self.fail((self.red.status(), self.blue.status()))
 
+    def test_roster_names_and_live_battle_without_cable(self):
+        for core in self.red, self.blue:
+            core.put(ROSTER, "<IHH", 0x54534F52, 1, 420)
+        self.until(lambda: self.red.get(ROSTER + 8, "<B") == 2)
+        self.assertEqual(bytes(self.red.ram[ROSTER + 204:ROSTER + 208]), b"BLUE")
+        self.assertNotEqual(self.red.get(ROSTER + 211, "<B"), self.blue.get(ROSTER + 211, "<B"))
+        self.blue.put(ROSTER + 392, "<BBHHHBB", 2, 8, 0, 25, 33, 20, 75)
+        self.until(lambda: self.red.get(ROSTER + 211, "<B") & 128)
+        self.assertEqual(self.red.get(ROSTER + 356), 0)
+        target = self.red.get(PRESENCE + 36)
+        self.red.put(ROSTER + 388, "<I", target)
+        self.until(lambda: self.red.get(ROSTER + 356) == target)
+        self.assertEqual(bytes(self.red.ram[ROSTER + 360:ROSTER + 388]),
+                         bytes(self.blue.ram[ROSTER + 392:ROSTER + 420]))
+        self.assertFalse(self.red.get(LINK + 12) & 4)
+        self.blue.put(ROSTER + 392, "<B", 0)
+        self.until(lambda: self.red.get(ROSTER + 356) == 0)
+        self.assertEqual(self.red.get(ROSTER + 388), target)
+
+    def test_twenty_players_and_legacy_memory_guard(self):
+        self.red.put(ROSTER, "<IHH", 0x54534F52, 1, 420)
+        self.blue.put(ROSTER, "<IHHI", 0x54534F52, 2, 420, 0x12345678)
+        for i in range(18):
+            desktop = WorldConnection("127.0.0.1", self.port, "kanto", f"P{i}", 0,
+                                      Path(self.temp.name) / f"desktop{i}.json")
+            desktop.connect((1, 0, 4, 1, 37, 30 + i, 15, 1, 0))
+            self.addCleanup(desktop.close)
+        self.until(lambda: self.red.get(ROSTER + 8, "<B") == 20)
+        self.assertEqual(self.blue.get(ROSTER + 8), 0x12345678)
+        self.assertEqual(self.red.get(ROSTER + 192, "<B"), 1)
+        self.assertEqual(len({self.red.get(ROSTER + 211 + i * 8, "<B") for i in range(19)}), 19)
+
     def test_presence_and_identity_resume(self):
         self.until(lambda: self.red.get(PRESENCE + 28, "<B") and self.blue.get(PRESENCE + 28, "<B"))
         original = json.loads(self.blue.identity.read_text())["playerId"]
@@ -100,6 +140,55 @@ class MobileBridgeTests(unittest.TestCase):
         self.until(lambda: self.red.get(PRESENCE + 28, "<B") == 0)
         self.until(lambda: self.red.get(PRESENCE + 28, "<B") == 1)
         self.assertEqual(json.loads(self.blue.identity.read_text())["playerId"], original)
+
+    def test_paused_menu_services_world_without_touching_ram(self):
+        self.until(lambda: self.red.bridge.firered_peer_count() == 1)
+        before = bytes(self.red.ram)
+        self.blue.bridge.firered_disconnect()
+        end = time.monotonic() + 3
+        while time.monotonic() < end and self.red.bridge.firered_peer_count() != 0:
+            self.red.bridge.firered_idle()
+            time.sleep(.01)
+        self.assertEqual(self.red.bridge.firered_peer_count(), 0)
+        self.assertEqual(bytes(self.red.ram), before)
+        self.assertEqual(self.red.status(), "Connected")
+        self.red.frame()
+        self.assertEqual(self.red.get(PRESENCE + 28, "<B"), 0)
+        self.red.bridge.firered_suspend()
+        self.red.bridge.firered_idle()
+        self.assertEqual(self.red.bridge.firered_peer_count(), -1)
+
+    def test_load_state_drops_stale_offer_and_offline_invite(self):
+        self.until(lambda: self.red.get(PRESENCE + 36) != 0)
+        self.red.command(1, self.red.get(PRESENCE + 36))
+        self.until(lambda: self.blue.get(DIRECT + 24) == 1)
+        remote = self.blue.get(PRESENCE + 36)
+        self.blue.bridge.firered_reset(self.blue.ram, len(self.blue.ram))
+        self.assertEqual(self.blue.get(DIRECT + 24), 0)
+        self.assertEqual(self.blue.get(DIRECT + 28), 0)
+        self.assertEqual(self.blue.get(PRESENCE + 28, "<B"), 0)
+        self.blue.bridge.firered_disconnect()
+        self.blue.command(1, remote)
+        self.blue.frame()
+        self.blue.start(self.port)
+        self.until(lambda: self.blue.bridge.firered_peer_count() == 1)
+        self.assertEqual(self.blue.get(DIRECT + 24), 0)
+
+    def test_three_trainers_move_and_disconnect_in_one_world(self):
+        self.until(lambda: self.red.get(PRESENCE + 33, "<B") == 12)
+        desktop = WorldConnection("127.0.0.1", self.port, "kanto", "LEAF", 0,
+                                  Path(self.temp.name) / "desktop.json")
+        desktop.connect((1, 0, 4, 1, 37, 10, 15, 1, 0))
+        self.addCleanup(desktop.close)
+        self.until(lambda: all(p.bridge.firered_peer_count() == 2 for p in (self.red, self.blue)))
+        self.assertEqual({self.red.get(PRESENCE + offset, "<B") for offset in (33, 45)}, {10, 12})
+        self.blue.put(PRESENCE + 18, "<6B", 2, 4, 5, 6, 7, 3)
+        self.until(lambda: self.red.get(PRESENCE + 31, "<B") == 4)
+        self.assertEqual(bytes(self.red.ram[PRESENCE + 30:PRESENCE + 36]), bytes([2, 4, 5, 6, 7, 2]))
+        self.blue.bridge.firered_disconnect()
+        self.until(lambda: self.red.bridge.firered_peer_count() == 1)
+        self.assertEqual(self.red.get(PRESENCE + 28, "<B"), 0)
+        self.assertEqual(self.red.get(PRESENCE + 45, "<B"), 10)
 
     def test_direct_trade_first_phase_then_native_handoffs_and_cable_reset(self):
         self.until(lambda: self.red.get(PRESENCE + 36) != 0)
@@ -130,6 +219,33 @@ class MobileBridgeTests(unittest.TestCase):
         self.assertTrue(self.blue.get(LINK + 12) & 8)
         self.red.put(LINK + 32, "<I", 1)
         self.until(lambda: self.red.get(LINK + 12) & 8)
+
+    def test_existing_desktop_client_can_start_and_exchange_battle_frames(self):
+        desktop = WorldConnection("127.0.0.1", self.port, "kanto", "LEAF", 0,
+                                  Path(self.temp.name) / "desktop.json")
+        desktop.connect((1, 0, 4, 1, 37, 10, 15, 1, 0))
+        self.addCleanup(desktop.close)
+        desktop._send({"type": "direct_invite", "target": json.loads(self.red.identity.read_text())["playerId"],
+                       "activity": "battle"})
+        self.until(lambda: self.red.get(DIRECT + 24) == 1)
+        token = self.red.get(DIRECT + 28)
+        self.red.command(3, token)
+        self.until(lambda: self.red.get(DIRECT + 24) == 2)
+        desktop.poll()
+        self.assertEqual(desktop.direct_event[:3], (2, token, 1))
+        desktop.request_link(0x2233, token)
+        self.red.join(1, 0x2233, token)
+        self.until(lambda: self.red.get(LINK + 12) & 4)
+        desktop.poll()
+        self.assertEqual(desktop.link_slot, 0)
+        self.assertEqual(self.red.get(LINK + 18, "<B"), 1)
+        desktop.send_link_frame(desktop.link_session_id, 1, [0x2222] + [0] * 7)
+        self.red.put(LINK + 40, "<H", 0xCAFE)
+        self.red.put(LINK + 20, "<I", 1)
+        self.until(lambda: self.red.get(LINK + 28) == 1)
+        desktop.poll()
+        self.assertEqual(desktop.link_frames[0]["commands"][1][0], 0xCAFE)
+        self.assertEqual(self.red.get(LINK + 296, "<H"), 0x2222)
 
     def test_stock_rom_memory_is_untouched(self):
         self.blue.put(PRESENCE, "<I", 0)

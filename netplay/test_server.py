@@ -49,34 +49,23 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         await writer.drain()
         return reader, writer, await read_message(reader)
 
-    async def test_four_players_can_join_and_fifth_is_rejected(self):
-        first = await self.connect("ASH")
-        second = await self.connect("MISTY")
-        await read_message(first[0])  # player_joined for MISTY
-        third = await self.connect("BROCK")
-        await read_message(first[0])  # player_joined for BROCK
-        await read_message(second[0])  # player_joined for BROCK
-        fourth = await self.connect("TRACE")
-        await read_message(first[0])  # player_joined for TRACE
-        await read_message(second[0])  # player_joined for TRACE
-        await read_message(third[0])  # player_joined for TRACE
-
-        self.assertEqual(first[2]["type"], "welcome")
-        self.assertEqual(second[2]["type"], "welcome")
-        self.assertEqual(third[2]["type"], "welcome")
-        self.assertEqual(fourth[2]["type"], "welcome")
-        self.assertEqual(len(fourth[2]["players"]), 4)
-        self.assertEqual(fourth[2]["maxPlayers"], 4)
-
-        fifth = await self.connect("LANCE")
-        self.assertEqual(fifth[2]["type"], "error")
-        self.assertEqual(fifth[2]["code"], "world_full")
+    async def test_twenty_players_have_distinct_colours_and_reject_an_extra_player(self):
+        peers = [await self.connect(f"USER{i}") for i in range(20)]
+        welcome = peers[-1][2]
+        self.assertEqual(welcome["maxPlayers"], 20)
+        self.assertEqual({p["colour"] for p in welcome["players"]}, set(range(20)))
+        self.assertEqual((await self.connect("EXTRA"))[2]["code"], "world_full")
+        peers[0][1].close()
+        await peers[0][1].wait_closed()
+        while (await read_message(peers[-1][0]))["type"] != "player_left":
+            pass
+        replacement = (await self.connect("NEW"))[2]
+        self.assertEqual({p["colour"] for p in replacement["players"]}, set(range(20)))
 
     async def test_duplicate_resume_is_reported_as_already_online_when_world_is_full(self):
         first = await self.connect("ASH")
-        await self.connect("MISTY")
-        await self.connect("BROCK")
-        await self.connect("TRACE")
+        for i in range(19):
+            await self.connect(f"P{i}")
 
         duplicate = await self.connect("ASH", first[2]["playerId"], first[2]["resumeToken"])
         self.assertEqual(duplicate[2]["type"], "error")
