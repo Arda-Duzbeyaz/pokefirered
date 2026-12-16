@@ -1,6 +1,12 @@
 name: FireRed Link iPhone Simulator
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Simulator host
+        type: choice
+        options: [macos-26-intel, macos-26, xcode-27]
+        default: macos-26-intel
   push:
     branches: [multiplayer/ios]
     paths:
@@ -15,7 +21,9 @@ permissions:
   contents: read
 jobs:
   simulator:
-    runs-on: xcode-27
+    # Only the full Delta app requires Xcode 27.2. The GBA framework and
+    # multiplayer view can use a separate pool during device build queues.
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

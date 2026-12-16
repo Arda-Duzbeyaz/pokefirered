@@ -296,6 +296,8 @@ class WorldConnection:
         # Discard only that stale identity and retry once as a new trainer.
         for attempt in range(2):
             self.sock = socket.create_connection((self.host, self.port), timeout=5)
+            # Send short cable commands immediately, including over TLS.
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if self.tls is not None:
                 self.sock = self.tls.wrap_socket(self.sock, server_hostname=self.host)
             self.sock.settimeout(5)
@@ -881,6 +883,8 @@ def read_local_state(gdb: GDBRemote, mailbox_address: int) -> tuple[int, tuple[i
 
 
 def run(args: argparse.Namespace) -> None:
+    poll_interval = args.poll_interval or 0.02
+    battle_interval = args.poll_interval or 0.01
     mailbox_address = args.mailbox_address or parse_map_symbol(args.map_file)
     link_mailbox_address = args.link_mailbox_address or parse_map_symbol(args.map_file, "gNetplayLinkMailbox")
     roster_address = None
@@ -980,7 +984,7 @@ def run(args: argparse.Namespace) -> None:
                 try:
                     local_sequence, local_state = read_local_state(gdb, mailbox_address)
                 except MailboxBusy:
-                    time.sleep(args.poll_interval)
+                    time.sleep(poll_interval)
                     continue
                 except MailboxNotReady as error:
                     release_world_presence()
@@ -990,7 +994,7 @@ def run(args: argparse.Namespace) -> None:
                     if now - last_mailbox_wait_notice >= 5.0:
                         print(f"Waiting for FireRed mailbox: {error}", file=sys.stderr)
                         last_mailbox_wait_notice = now
-                    time.sleep(max(0.1, args.poll_interval))
+                    time.sleep(max(0.1, poll_interval))
                     continue
 
                 # A valid mailbox with no active trainer (title screen, loading,
@@ -999,7 +1003,7 @@ def run(args: argparse.Namespace) -> None:
                     release_world_presence()
                     last_local_sequence = -1
                     last_local_state = None
-                    time.sleep(max(0.1, args.poll_interval))
+                    time.sleep(max(0.1, poll_interval))
                     continue
             except (OSError, BridgeError, ValueError, json.JSONDecodeError) as error:
                 print(f"mGBA bridge issue: {error}", file=sys.stderr)
@@ -1017,7 +1021,7 @@ def run(args: argparse.Namespace) -> None:
             if world is None:
                 now = time.monotonic()
                 if now < next_world_attempt:
-                    time.sleep(max(0.1, args.poll_interval))
+                    time.sleep(max(0.1, poll_interval))
                     continue
                 try:
                     world = make_world(local_state, link_failed=pending_link_failure)
@@ -1032,6 +1036,7 @@ def run(args: argparse.Namespace) -> None:
             now = time.monotonic()
             try:
                 world.poll()
+                process_link_mailbox(gdb, link_mailbox_address, world, direct_mailbox_address)
                 world.heartbeat_if_due()
                 if now - last_snapshot > 10.0:
                     world._send({"type": "snapshot"})
@@ -1055,20 +1060,26 @@ def run(args: argparse.Namespace) -> None:
                         if world.supports_view and data != world.last_view:
                             world._send({"type": "battle_view", "data": data})
                             world.last_view = data
-                signature = (watch_target,) + tuple(sorted(
-                    (pid, p.get("mapGroup"), p.get("mapNum"), p.get("x"), p.get("y"), p.get("facing"), p.get("gender"), p.get("flags"),
-                     p.get("tag"), p.get("name"), p.get("colour"), p.get("battleView"))
-                    for pid, p in world.players.items()
-                ))
-                if signature != last_remote_signature or now - last_remote_publish >= 1.0:
-                    slot_map = publish_remote_states(gdb, mailbox_address, world.players,
-                                                     world.player_id, slot_map, roster_address, watch_target)
-                    last_remote_signature = signature
-                    last_remote_publish = now
+                # Keep publishing this game's battle view. During a link battle
+                # the field sprites are hidden, so avoid writing a full roster
+                # over GDB every time a bystander takes a step.
+                battling = world.link_session_id is not None and world.link_type == 0x2211
+                if battling:
+                    last_remote_signature = None  # Refresh immediately on return.
+                else:
+                    signature = (watch_target,) + tuple(sorted(
+                        (pid, p.get("mapGroup"), p.get("mapNum"), p.get("x"), p.get("y"), p.get("facing"), p.get("gender"), p.get("flags"),
+                         p.get("tag"), p.get("name"), p.get("colour"), p.get("battleView"))
+                        for pid, p in world.players.items()
+                    ))
+                    if signature != last_remote_signature or now - last_remote_publish >= 1.0:
+                        slot_map = publish_remote_states(gdb, mailbox_address, world.players,
+                                                         world.player_id, slot_map, roster_address, watch_target)
+                        last_remote_signature = signature
+                        last_remote_publish = now
 
-                if direct_mailbox_address is not None:
-                    process_direct_mailbox(gdb, direct_mailbox_address, world)
-                process_link_mailbox(gdb, link_mailbox_address, world, direct_mailbox_address)
+                    if direct_mailbox_address is not None:
+                        process_direct_mailbox(gdb, direct_mailbox_address, world)
                 if world.link_session_id is not None and now - world.link_last_diag >= 2.0:
                     print(
                         "Cable Club traffic: "
@@ -1092,7 +1103,7 @@ def run(args: argparse.Namespace) -> None:
                         f"{format_link_command_counts(tx_command_counts)}; RX {rx_summary}."
                     )
                     world.link_last_diag = now
-                time.sleep(max(0.01, args.poll_interval))
+                time.sleep(battle_interval if battling else poll_interval)
             except GDBError as error:
                 print(f"mGBA bridge issue: {error}", file=sys.stderr)
                 release_world_presence()
@@ -1127,13 +1138,14 @@ def main() -> None:
     parser.add_argument("--trainer-name", required=True)
     parser.add_argument("--gender", type=int, choices=(0, 1), default=0)
     parser.add_argument("--identity-file", default=str(Path.home() / ".firered-netplay-identity.json"))
-    parser.add_argument("--poll-interval", type=float, default=0.02)
+    parser.add_argument("--poll-interval", type=float,
+                        help="override the default 20 ms field and 10 ms battle polling intervals (seconds)")
     args = parser.parse_args()
     if not args.map_file and (
         args.mailbox_address is None or args.link_mailbox_address is None
     ):
         parser.error("provide --map-file or both mailbox address overrides")
-    if not 0.01 <= args.poll_interval <= 1.0:
+    if args.poll_interval is not None and not 0.01 <= args.poll_interval <= 1.0:
         parser.error("--poll-interval must be between 0.01 and 1.0 seconds")
     run(args)
 

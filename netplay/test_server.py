@@ -4,8 +4,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from server import WorldServer
+from server import SPECTATOR_BUFFER_LIMIT, WorldServer
 
 
 async def read_message(reader):
@@ -211,6 +212,36 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         client = await self.connect("BAD")
         await self.direct_message(client, type="battle_view", data="ff" * 28)
         self.assertEqual((await read_message(client[0]))["code"], "invalid_battle_view")
+
+    async def test_slow_viewer_cannot_delay_a_move_or_keep_an_ended_feed(self):
+        first = await self.connect("RED")
+        second = await self.connect("BLUE")
+        await read_message(first[0])
+        spectator = await self.connect("WATCH")
+        for player in first, second:
+            await read_message(player[0])
+        ready, _ = await self._join_link_session(first, second, 0x2211)
+        viewer = self.server.sessions[spectator[2]["playerId"]].writer
+        frame = "02010000" + "00" * 24
+        with patch.object(viewer.transport, "get_write_buffer_size", return_value=SPECTATOR_BUFFER_LIMIT):
+            await self.direct_message(first, type="battle_view", data=frame)
+            self.assertEqual((await read_message(second[0]))["type"], "player_state")
+            for player in first, second:
+                await self.direct_message(player, type="link_frame", sessionId=ready["sessionId"],
+                                          seq=1, words=[0xBBBB, 12] + [0] * 6)
+                self.assertEqual((await read_message(player[0]))["type"], "link_frame_ack")
+            for player in first, second:
+                self.assertEqual((await read_message(player[0]))["type"], "link_frame")
+
+        # The viewer missed turn one and can recover directly on turn two.
+        await self.direct_message(first, type="battle_view", data="0202" + frame[4:])
+        view = (await read_message(spectator[0]))["player"]["battleView"]
+        self.assertEqual(view[:4], "0202")
+        await self.direct_message(second, type="link_leave")
+        self.assertEqual((await read_message(spectator[0]))["player"]["battleView"], "")
+        await self.direct_message(spectator, type="snapshot")
+        snapshot = await read_message(spectator[0])
+        self.assertTrue(all(not player["battleView"] for player in snapshot["players"]))
 
     async def test_overworld_invite_pairs_only_the_two_consented_trainers(self):
         first = await self.connect("RED", position=(1, 37, 11, 15))

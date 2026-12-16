@@ -25,6 +25,7 @@
 #include "battle_scripts.h"
 #include "reshow_battle_screen.h"
 #include "battle_controllers.h"
+#include "link.h"
 #include "battle_interface.h"
 #include "constants/battle_anim.h"
 #include "constants/battle_move_effects.h"
@@ -2049,6 +2050,9 @@ static void Cmd_waitmessage(void)
         else
         {
             u16 toWait = T2_READ_16(gBattlescriptCurrInstr + 1);
+            // Text has already finished printing on all controllers.
+            if (IsNetplayBattle() && toWait > B_WAIT_TIME_SHORT)
+                toWait = B_WAIT_TIME_SHORT;
             if (++gPauseCounterBattle >= toWait)
             {
                 gPauseCounterBattle = 0;
@@ -3764,6 +3768,8 @@ static void Cmd_pause(void)
     if (gBattleControllerExecFlags == 0)
     {
         u16 value = T2_READ_16(gBattlescriptCurrInstr + 1);
+        if (IsNetplayBattle() && value > 12)
+            value = 12;
         if (++gPauseCounterBattle >= value)
         {
             gPauseCounterBattle = 0;

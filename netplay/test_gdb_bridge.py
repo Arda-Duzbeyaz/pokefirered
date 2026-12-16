@@ -84,6 +84,9 @@ class BridgeWorldConnectionTests(unittest.IsolatedAsyncioTestCase):
                 ]
                 self.sent = []
 
+            def setsockopt(self, level, option, value):
+                self.socket_option = (level, option, value)
+
             def settimeout(self, _timeout):
                 pass
 
@@ -109,6 +112,7 @@ class BridgeWorldConnectionTests(unittest.IsolatedAsyncioTestCase):
                 client = WorldConnection("127.0.0.1", 8765, "kanto-test", "ASH", 0,
                                          Path(directory) / "identity.json")
                 client.connect()
+                self.assertEqual(fake_socket.socket_option, (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1))
                 self.assertEqual(client.players, {})
                 client.poll()
                 self.assertIn("friend", client.players)

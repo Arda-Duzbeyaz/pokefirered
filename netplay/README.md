@@ -9,7 +9,8 @@ saved locally by each player's game.
 - Twenty-player worlds with separate game saves, persistent trainer identities,
   map-specific visibility and automatic bridge reconnect.
 - Name tags and distinct cap and jacket combinations identify nearby trainers.
-  The online count includes everyone in this world. START → WATCH shows
+  The top-left count includes you and everyone else in the world, even
+  when you are watching a fight. START → WATCH shows
   current battle information across maps. Left and Right switch feeds and
   B exits. Keep the ROM, server and every bridge up to date.
 - Online trainer sprites have their own lifecycle. They use FireRed's walking,
@@ -21,6 +22,9 @@ saved locally by each player's game.
 - FireRed's native cable battles and trades use a separate, versioned
   command mailbox. The leader confirms a match in the Cable Club. Player
   data and commands continue through FireRed's native link handlers.
+- Online battles shorten pauses between moves and send consecutive
+  commands sooner. Both players still choose their moves and see the
+  animations. Single-player battles and trades keep their original timing.
 - The bridge and server bound cable queues and terminate stalled or
   rewound sessions. On a link interruption, reconnect and start a new
   Cable Club activity. Use in-game saves to continue across ROM versions.

@@ -213,6 +213,7 @@ void Overworld_SetNetplayCount(u8 count)
 void Netplay_BeginLabels(void)
 {
     struct Sprite *counter;
+    bool8 watching;
     sPlaced = 0;
     sUsingPalette = FALSE;
     sHideLabels = ArePlayerFieldControlsLocked() || gPaletteFade.active;
@@ -224,9 +225,11 @@ void Netplay_BeginLabels(void)
         return;
     sUsingPalette = TRUE;
     counter = &gSprites[sCounter];
+    watching = sHideLabels && !gPaletteFade.active && Netplay_IsWatching();
     counter->x = 19;
-    counter->y = IsMapNamePopupTaskActive() ? 40 : 7;
-    counter->invisible = sHideLabels;
+    // WATCH has an eight-pixel margin above its frame.
+    counter->y = watching ? 4 : IsMapNamePopupTaskActive() ? 40 : 7;
+    counter->invisible = sHideLabels && !watching;
     if (counter->data[1] != sCount)
     {
         u8 text[] = {sCount < 10 ? ' ' : '0' + sCount / 10, '0' + sCount % 10, '/', '2', '0', 0};
