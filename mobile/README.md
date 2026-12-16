@@ -1,8 +1,19 @@
 # FireRed Link mobile development
 
-The mobile emulators use the released multiplayer ROM from commit
-`2d135803` and the existing version-1 Python world server. Windows keeps
-using its current bridge. No ROM or save data is included in either app.
+Update the multiplayer ROM, FireRed Link app and Python server together.
+The new version supports 20 trainers in a world. It shows the online count,
+names and distinct cap and jacket colours. When connected, open the normal
+in-game **START → WATCH** menu to follow live battles on any map. Left and
+Right change fights. B exits. The view shows active battlers, HP and turns
+with last moves in singles. This public battle information is visible to
+others in the same world. Neither app includes a ROM or save.
+
+Before updating, save in-game and back up your own cartridge save. In Delta,
+long-press the old game and choose **Manage Save File → Export Save File**.
+Import the updated game, then use **Manage Save File → Import Save File**
+on its new entry. Choose the exported file and start from **Continue**.
+Keep the original entry until the party, badges and position match. Avoid
+using save states across ROM versions.
 
 ## Android installation
 

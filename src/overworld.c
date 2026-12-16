@@ -1481,6 +1481,8 @@ void CB1_Overworld(void)
     }
 }
 
+static void UpdateNetplayLabels(void);
+
 static void OverworldBasic(void)
 {
     ScriptContext_RunScript();
@@ -1489,6 +1491,7 @@ static void OverworldBasic(void)
     CameraUpdate();
     SetQuestLogEvent_Arrived();
     UpdateCameraPanning();
+    UpdateNetplayLabels();
     BuildOamBuffer();
     UpdatePaletteFade();
     UpdateTilesetAnimations();
@@ -3417,16 +3420,34 @@ static bool8 NetplayTrainerHasSprite(const struct NetplayTrainer *trainer, u8 sl
         && gSprites[trainer->spriteId].data[0] == slot;
 }
 
+static void UpdateNetplayLabels(void)
+{
+    u8 slot;
+
+    Netplay_BeginLabels();
+    for (slot = 0; slot < NETPLAY_REMOTE_PLAYER_COUNT; slot++)
+    {
+        struct NetplayTrainer *trainer = &sNetplayTrainers[slot];
+        if (trainer->active && NetplayTrainerHasSprite(trainer, slot))
+            Netplay_DrawLabel(&gSprites[trainer->spriteId], slot);
+    }
+    Netplay_EndLabels();
+}
+
 bool8 Overworld_UpdateNetplayTrainer(u8 slot, s16 x, s16 y, u8 gender, u8 facing, u8 flags, u32 playerIdHash)
 {
     struct NetplayTrainer *trainer;
     u8 direction = DIR_NONE;
     s16 dx, dy;
+    s16 localX, localY;
 
     if (slot >= NETPLAY_REMOTE_PLAYER_COUNT)
         return FALSE;
 
-    if (gender > 1 || facing < DIR_SOUTH || facing > DIR_EAST
+    // Do not spend OAM, animation or OBJ tiles on distant trainers.
+    PlayerGetDestCoords(&localX, &localY);
+    if (x < localX - 10 || x > localX + 10 || y < localY - 8 || y > localY + 8
+        || gender > 1 || facing < DIR_SOUTH || facing > DIR_EAST
         || gMapHeader.mapLayout == NULL
         || x < MAP_OFFSET || (u32)(x - MAP_OFFSET) >= gMapHeader.mapLayout->width
         || y < MAP_OFFSET || (u32)(y - MAP_OFFSET) >= gMapHeader.mapLayout->height)
@@ -3437,12 +3458,11 @@ bool8 Overworld_UpdateNetplayTrainer(u8 slot, s16 x, s16 y, u8 gender, u8 facing
 
     trainer = &sNetplayTrainers[slot];
     if (!trainer->active || trainer->playerIdHash != playerIdHash
-        || trainer->gender != gender || !NetplayTrainerHasSprite(trainer, slot))
+        || trainer->gender != gender || !NetplayTrainerHasSprite(trainer, slot)
+        || gSprites[trainer->spriteId].data[1] != (Netplay_GetLabel(slot)->colour & 0x7F))
     {
         Overworld_RemoveNetplayTrainer(slot);
-        trainer->spriteId = CreateObjectGraphicsSprite(
-            GetRivalAvatarGraphicsIdByStateIdAndGender(PLAYER_AVATAR_STATE_NORMAL, gender),
-            SpriteCB_NetplayTrainer, 0, 0, 0);
+        trainer->spriteId = Netplay_CreateAvatar(slot, gender, SpriteCB_NetplayTrainer);
         if (trainer->spriteId == MAX_SPRITES)
             return FALSE;
 
@@ -3492,7 +3512,10 @@ void Overworld_RemoveNetplayTrainer(u8 slot)
 
     trainer = &sNetplayTrainers[slot];
     if (trainer->active && NetplayTrainerHasSprite(trainer, slot))
+    {
+        Netplay_RemoveLabel(&gSprites[trainer->spriteId]);
         DestroySprite(&gSprites[trainer->spriteId]);
+    }
     memset(trainer, 0, sizeof(*trainer));
     trainer->spriteId = MAX_SPRITES;
 }
@@ -3501,6 +3524,7 @@ void Overworld_ResetNetplayTrainerTracking(void)
 {
     u8 slot;
 
+    Overworld_SetNetplayCount(0);
     for (slot = 0; slot < NETPLAY_REMOTE_PLAYER_COUNT; slot++)
         Overworld_RemoveNetplayTrainer(slot);
 }

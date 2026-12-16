@@ -87,6 +87,7 @@ void Overworld_ChangeMusicTo(u16);
 bool32 IsUpdateLinkStateCBActive(void);
 
 void ClearLinkPlayerObjectEvents(void);
+void Overworld_SetNetplayCount(u8 count);
 bool8 Overworld_UpdateNetplayTrainer(u8 remotePlayerId, s16 x, s16 y, u8 gender, u8 facing, u8 flags, u32 playerIdHash);
 void Overworld_RemoveNetplayTrainer(u8 remotePlayerId);
 void Overworld_ResetNetplayTrainerTracking(void);

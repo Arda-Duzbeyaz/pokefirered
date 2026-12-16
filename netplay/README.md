@@ -6,8 +6,12 @@ saved locally by each player's game.
 
 ## Current implementation
 
-- Four-player worlds with separate game saves, persistent trainer identities,
+- Twenty-player worlds with separate game saves, persistent trainer identities,
   map-specific visibility and automatic bridge reconnect.
+- Name tags and distinct cap and jacket combinations identify nearby trainers.
+  The online count includes everyone in this world. START → WATCH shows
+  current battle information across maps. Left and Right switch feeds and
+  B exits. Keep the ROM, server and every bridge up to date.
 - Online trainer sprites have their own lifecycle. They use FireRed's walking,
   running and facing animations and block the local trainer on occupied
   tiles. The Cable Club allows a shared interaction tile while a trainer queues.
@@ -108,7 +112,7 @@ from the other computer is the world server's TCP port.
 
 For a Windows host on Tailscale, run `netplay\start-server.bat -Tailscale`
 and give players the Tailscale address it prints. See the
-[mobile setup](../mobile/README.md#host-the-world-on-windows) for iPhone steps.
+[mobile setup](https://github.com/Arda-Duzbeyaz/pokefirered/blob/multiplayer/ios/mobile/README.md#host-the-world-on-windows) for iPhone steps.
 
 For a direct connection, use a DNS name that points to the server and a TLS
 certificate valid for that name. The remote player must be able to reach the

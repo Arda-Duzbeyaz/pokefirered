@@ -189,6 +189,29 @@ class WorldServerTests(unittest.IsolatedAsyncioTestCase):
         client[1].write(json.dumps(message).encode() + b'\n')
         await client[1].drain()
 
+    async def test_spectators_receive_one_live_feed_outside_the_cable_link(self):
+        first = await self.connect("RED")
+        second = await self.connect("BLUE")
+        await read_message(first[0])
+        spectator = await self.connect("ORÇUN")
+        self.assertEqual(next(p["tag"] for p in spectator[2]["players"] if p["name"] == "ORÇUN"), "ORCUN")
+        for player in first, second:
+            await read_message(player[0])
+        await self._join_link_session(first, second, 0x2211)
+        frame = "020300ff" + "19005500234a" + "8f0022002364" + "00" * 12
+        await self.direct_message(first, type="battle_view", data=frame)
+        message = await read_message(spectator[0])
+        self.assertEqual(message["type"], "player_state")
+        self.assertEqual(message["player"]["battleView"], frame[:6] + "02" + frame[8:])
+        self.assertNotIn(spectator[2]["playerId"], self.server.player_link_sessions)
+        await self.direct_message(first, type="battle_view", data="")
+        self.assertEqual((await read_message(spectator[0]))["player"]["battleView"], "")
+
+    async def test_bad_battle_frame_is_rejected(self):
+        client = await self.connect("BAD")
+        await self.direct_message(client, type="battle_view", data="ff" * 28)
+        self.assertEqual((await read_message(client[0]))["code"], "invalid_battle_view")
+
     async def test_overworld_invite_pairs_only_the_two_consented_trainers(self):
         first = await self.connect("RED", position=(1, 37, 11, 15))
         second = await self.connect("BLUE", position=(1, 37, 12, 15))

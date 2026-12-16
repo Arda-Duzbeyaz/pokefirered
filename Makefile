@@ -259,6 +259,12 @@ generated: $(AUTO_GEN_TARGETS)
 %.pal: ;
 %.wav: ;
 
+# Recolour the existing overworld frames at build time. All online trainers
+# and labels share one OBJ palette, leaving the other slots for field effects.
+TRAINER_PICS := graphics/object_events/pics/people
+graphics/netplay.4bpp: netplay/outfits.py $(TRAINER_PICS)/red_normal.4bpp $(TRAINER_PICS)/red_surf_run.4bpp $(TRAINER_PICS)/green_normal.4bpp $(TRAINER_PICS)/green_surf_run.4bpp
+	python3 $^ $@
+
 %.1bpp:   %.png  ; $(GFX) $< $@
 %.4bpp:   %.png  ; $(GFX) $< $@
 %.8bpp:   %.png  ; $(GFX) $< $@

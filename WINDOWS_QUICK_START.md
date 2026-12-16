@@ -61,10 +61,27 @@ that menu connects the emulators with a local link cable, whereas this first
 test needs two independent game sessions connected only through the presence
 server.
 
-The helper gives each trainer/port a separate identity file. The current ROM
-supports three remote trainer slots, so the first world supports up to four
-players total (you plus three friends). All players must use byte-identical
-copies of this ROM build, but each must keep their own save file.
+The helper gives each trainer and port a separate identity file. Up to 20
+people can join a world. Update the ROM, bridges and server together.
+Back up each player's in-game save before updating. Use Continue instead
+of loading a save state from the old version.
+
+### Names, outfits and live battles
+
+The counter includes you and trainers on other maps. Names come from the
+multiplayer connection settings. Each connected trainer gets a unique
+cap and jacket combination.
+
+Open **START → WATCH** from the normal field menu. Use **Left** and
+**Right** to switch live fights and **B** to return. WATCH takes the
+EXIT row while online. B and START still close the menu. The view shows
+active battlers, HP percentages, levels, turn and last moves in singles.
+It works across maps and uses no Cable Club slots. Anyone in this world
+can see this information while a player battles.
+
+On a Windows Tailscale host, run **netplay\start-server.bat -Tailscale**
+and share the address it prints with the players. Keep the original
+kanto-world.sqlite3 file when updating the server to retain identities.
 
 ## Test native Cable Club battles and trades
 

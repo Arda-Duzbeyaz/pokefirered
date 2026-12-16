@@ -5,7 +5,10 @@
 
 #define NETPLAY_MAILBOX_MAGIC 0x4B4E544F
 #define NETPLAY_MAILBOX_VERSION 4
-#define NETPLAY_REMOTE_PLAYER_COUNT 3
+#define NETPLAY_LEGACY_SLOTS 3
+#define NETPLAY_REMOTE_PLAYER_COUNT 19
+#define NETPLAY_ROSTER_MAGIC 0x54534F52
+#define NETPLAY_WATCHABLE 0x80
 #define NETPLAY_PLAYER_STATE_READY (1 << 0)
 #define NETPLAY_PLAYER_STATE_RUNNING (1 << 1)
 #define NETPLAY_PLAYER_STATE_LINK (1 << 2)
@@ -36,7 +39,47 @@ struct NetplayMailbox
     volatile u32 localSequence;
     volatile u32 remoteSequence;
     struct NetplayPlayerState local;
-    struct NetplayPlayerState remote[NETPLAY_REMOTE_PLAYER_COUNT];
+    struct NetplayPlayerState remote[NETPLAY_LEGACY_SLOTS];
+};
+
+struct NetplayLabel
+{
+    u8 name[7]; // ASCII, padded with zeroes
+    u8 colour;  // high bit means this trainer has a live battle
+};
+
+struct __attribute__((packed)) NetplayBattler
+{
+    u16 species;
+    u16 move;
+    u8 level;
+    u8 hpPercent;
+};
+
+struct NetplayBattleView
+{
+    u8 count;
+    u8 turn;
+    u8 outcome;
+    u8 opponentColour; // colour + 1, or zero outside a two-player link battle
+    struct NetplayBattler mons[4];
+};
+
+// The remote sequence in the original mailbox covers bytes 8..387 too.
+// Only the game writes the final 32 bytes (selected trainer and local view).
+struct NetplayRoster
+{
+    u32 magic;
+    u16 version;
+    u16 size;
+    u8 online;
+    u8 padding[3];
+    struct NetplayPlayerState extra[NETPLAY_REMOTE_PLAYER_COUNT - NETPLAY_LEGACY_SLOTS];
+    struct NetplayLabel labels[NETPLAY_REMOTE_PLAYER_COUNT];
+    u32 watchedPlayer;
+    struct NetplayBattleView remoteBattle;
+    u32 focus;
+    struct NetplayBattleView localBattle;
 };
 
 #define NETPLAY_LINK_MAILBOX_MAGIC 0x4B4C4E54
@@ -88,6 +131,15 @@ struct NetplayLinkMailbox
     struct NetplayLinkRxPacket rx[NETPLAY_LINK_QUEUE_CAPACITY];
 };
 
+extern volatile struct NetplayRoster gNetplayRoster;
+const struct NetplayLabel *Netplay_GetLabel(u8 slot);
+void Netplay_PublishBattle(void);
+void Netplay_OpenWatch(void);
+u8 Netplay_CreateAvatar(u8 slot, u8 gender, void (*callback)(struct Sprite *));
+void Netplay_RemoveLabel(struct Sprite *avatar);
+void Netplay_BeginLabels(void);
+void Netplay_DrawLabel(struct Sprite *avatar, u8 slot);
+void Netplay_EndLabels(void);
 extern volatile struct NetplayMailbox gNetplayMailbox;
 extern volatile struct NetplayLinkMailbox gNetplayLinkMailbox;
 

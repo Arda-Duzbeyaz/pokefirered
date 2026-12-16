@@ -32,6 +32,40 @@ emulator's current location. `flags` is optional on both messages. Only
 running and native-link activity are relayed. The live local trainer flag
 stays within the emulator mailbox. It does not store Pokémon, inventory or story progress.
 
+## Online roster and battle view
+
+A world accepts 20 connections. Updated clients allow 16 KiB per server
+message. Client requests remain limited to 4 KiB. Each public player
+includes a seven-byte ASCII tag, a world-unique colour index from 0 to 19
+and an optional live battle view.
+
+The server advertises battleViewBytes equal to 28 in welcome. Clients send
+battle_view with a data field of 56 lowercase hex characters when the view
+changes, and an empty string to clear it. The first four bytes hold active
+battler count (2 or 4), turn, outcome and opponent colour plus one. The
+server sets the last byte using the linked pair, or zero outside a two-player
+link. Four six-byte records follow in battle position order. Each contains
+little-endian 16-bit species and last move, then level and HP percentage.
+Unused records are zero. Only the game running the simulation sends a view.
+The view travels to the current world as player_state, outside the cable
+queues. A spectator cannot issue battle commands through this channel.
+
+### Roster extension v1
+
+Check the signature, version and size before writing to gNetplayRoster.
+The original remote sequence covers the first three players and all
+bridge-owned roster bytes in the same transaction.
+
+| Offset | Bytes | Contents |
+|---:|---:|---|
+| 0 | 8 | Magic 0x54534F52, version 1, size 420 |
+| 8 | 4 | Total online including self and three padding bytes |
+| 12 | 192 | 16 additional remote player records |
+| 204 | 152 | 19 name and colour records. Bit 7 of colour indicates a live fight |
+| 356 | 32 | Selected trainer hash and confirmed remote view |
+| 388 | 4 | Trainer hash requested by the game |
+| 392 | 28 | Local battle view published by the game |
+
 ## ROM/desktop mailbox v4
 
 The GBA ROM and desktop bridge share a 64-byte little-endian structure in

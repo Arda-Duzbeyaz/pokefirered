@@ -50,6 +50,7 @@ enum StartMenuOption
     STARTMENU_EXIT,
     STARTMENU_RETIRE,
     STARTMENU_PLAYER2,
+    STARTMENU_WATCH,
     MAX_STARTMENU_ITEMS
 };
 
@@ -114,7 +115,20 @@ static void PrintSaveStats(void);
 static void CloseSaveStatsWindow(void);
 static void CloseStartMenu(void);
 
+static const u8 sWatchTitle[] = _("WATCH");
+static const u8 sWatchHelp[] = _("Watch a live battle in this world.");
+
+static bool8 StartMenuWatchCallback(void)
+{
+    DestroyHelpMessageWindow(0);
+    ClearStdWindowAndFrame(GetStartMenuWindowId(), TRUE);
+    RemoveStartMenuWindow();
+    Netplay_OpenWatch();
+    return TRUE;
+}
+
 static const struct MenuAction sStartMenuActionTable[] = {
+    [STARTMENU_WATCH]   = { sWatchTitle, {.u8_void = StartMenuWatchCallback} },
     [STARTMENU_POKEDEX] = { gText_MenuPokedex, {.u8_void = StartMenuPokedexCallback} },
     [STARTMENU_POKEMON] = { gText_MenuPokemon, {.u8_void = StartMenuPokemonCallback} },
     [STARTMENU_BAG]     = { gText_MenuBag,     {.u8_void = StartMenuBagCallback} },
@@ -145,7 +159,8 @@ static const u8 *const sStartMenuDescPointers[] = {
     gStartMenuDesc_Option,
     gStartMenuDesc_Exit,
     gStartMenuDesc_Retire,
-    gStartMenuDesc_Player
+    gStartMenuDesc_Player,
+    sWatchHelp
 };
 
 static const struct BgTemplate sBGTemplates_AfterLinkSaveMessage[] = {
@@ -221,7 +236,9 @@ static void SetUpStartMenu_NormalField(void)
     AppendToStartMenuItems(STARTMENU_PLAYER);
     AppendToStartMenuItems(STARTMENU_SAVE);
     AppendToStartMenuItems(STARTMENU_OPTION);
-    AppendToStartMenuItems(STARTMENU_EXIT);
+    // Keep the normal seven-row menu clear of the help window. START and
+    // B still close it when the online WATCH action takes the EXIT row.
+    AppendToStartMenuItems(Netplay_LinkCanStart() ? STARTMENU_WATCH : STARTMENU_EXIT);
 }
 
 static void SetUpStartMenu_SafariZone(void)
@@ -447,7 +464,8 @@ static bool8 StartCB_HandleInput(void)
 
 static void StartMenu_FadeScreenIfLeavingOverworld(void)
 {
-    if (sStartMenuCallback != StartMenuSaveCallback
+    if (sStartMenuCallback != StartMenuWatchCallback
+     && sStartMenuCallback != StartMenuSaveCallback
      && sStartMenuCallback != StartMenuExitCallback
      && sStartMenuCallback != StartMenuSafariZoneRetireCallback)
     {
