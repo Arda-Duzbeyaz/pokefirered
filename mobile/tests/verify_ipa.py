@@ -50,11 +50,15 @@ def verify(path):
         for selector in (b"configureFireRedHost:port:trainer:avatar:", b"fireRedPeerCount",
                          b"serviceFireRedMenu", b"disconnectFireRed", b"suspendFireRed"):
             check(selector in core and selector in main, f"Missing bridge selector {selector}")
+        # An older GBA core exports the same Objective-C selectors but has only
+        # three remote slots. Require the new battle protocol in the device build.
+        for field in (b"battleViewBytes", b"battle_view"):
+            check(field in core, f"Missing 20-player bridge field {field!r}")
         for notice in ("Delta-AGPL.txt", "VBA-M.txt", "LICENSE-FireRedLink", "LICENSE-nlohmann",
                        "LICENSE-PicoSHA2", "SOURCE.txt"):
             check(archive.read(APP + "FireRedLinkLicenses/" + notice), f"Missing {notice}")
         print(info["CFBundleDisplayName"], info["CFBundleIdentifier"], "iOS", info["MinimumOSVersion"])
-        print("Verified iPhone arm64 app and GBA framework, multiplayer API, notices and archive contents.")
+        print("Verified iPhone arm64 app and GBA framework, 20-player bridge, notices and archive contents.")
         print("SHA256", hashlib.sha256(Path(path).read_bytes()).hexdigest())
 
 
