@@ -14,17 +14,22 @@ xcrun simctl boot "$device"
 xcodebuild -quiet -project "$out/delta/Cores/GBADeltaCore/GBADeltaCore.xcodeproj" \
     -target GBADeltaCore -configuration Release -sdk iphonesimulator ARCHS="$arch" \
     ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-    GCC_OPTIMIZATION_LEVEL=0 SWIFT_OPTIMIZATION_LEVEL=-Onone \
+    GCC_OPTIMIZATION_LEVEL=0 SWIFT_OPTIMIZATION_LEVEL=-Onone OTHER_SWIFT_FLAGS="" \
     SYMROOT="$out/products" OBJROOT="$out/objects" build
 frameworks="$out/products/Release-iphonesimulator"
 mkdir -p "$app/Frameworks"
 for name in DeltaCore GBADeltaCore ZIPFoundation; do
     ditto "$frameworks/$name.framework" "$app/Frameworks/$name.framework"
 done
+# Compile the same view as the device build. DeltaCore also exports State.
+view="Delta/Pause Menu/FireRedConnectionView.swift"
+if [[ $(xcrun --sdk iphonesimulator --show-sdk-version) == 26.* ]]; then
+    git -C "$out/delta" apply --include="$view" "$PWD/mobile/ios/xcode26.diff"
+fi
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library \
     -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target "$arch-apple-ios17.4-simulator" \
     -F "$frameworks" -Xlinker -rpath -Xlinker '@executable_path/Frameworks' \
-    "$sim/Smoke.swift" mobile/ios/FireRedConnectionView.swift -o "$app/Smoke"
+    "$sim/Smoke.swift" "$out/delta/$view" -o "$app/Smoke"
 python3 "$sim/driver.py" bundle "$app"
 codesign --force --deep --sign - "$app"
 xcrun simctl bootstatus "$device"

@@ -15,7 +15,7 @@ private final class Video: NSObject, VideoRendering {
 @main
 struct Smoke: App {
     private let documents = URL.documentsDirectory
-    @State private var started = false
+    @SwiftUI.State private var started = false
 
     init() {
         UserDefaults.standard.set("IOS", forKey: "FireRedTrainer")
