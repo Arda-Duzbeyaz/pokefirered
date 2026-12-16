@@ -13,6 +13,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "netplay"))
+from gdb_bridge import WorldConnection
+
 PACKAGE = "org.fireredlink.android.fullscreen"
 ACTIVITY = PACKAGE + "/com.swordfish.libretrodroid.SampleActivity"
 SAVE_SIZE = 128 * 1024
@@ -122,27 +125,40 @@ class AndroidSmoke(unittest.TestCase):
                  "--db", str(world)],
             )
             try:
-                self.exercise_app(port, world)
+                self.exercise_app(port, world, Path(tmp) / "observer.json")
             finally:
                 server.terminate()
                 server.wait(5)
 
-    def exercise_app(self, port, world):
+    def exercise_app(self, port, world, observer_identity):
         self.start_app(port)
         menu_item("Multiplayer")
         wait_for_text("10.0.2.2")
         tap("Connect")
         wait_for_text("Connected")
-        with sqlite3.connect(world) as database:
-            self.check_controls(database)
+        observer = WorldConnection("127.0.0.1", port, "kanto", "WATCHER", 0, observer_identity)
+        observer.connect((1, 0, 4, 1, 37, 30, 15, 1, 0))
+        try:
+            phone = next(pid for pid, player in observer.players.items() if player["name"] == "SMOKE")
+            with sqlite3.connect(world) as database:
+                self.check_controls(database, observer)
+            self.assertIn(phone, observer.players, "Rotation removed the phone from the world")
+        finally:
+            observer.close()
         menu_item("Multiplayer")
         tap("Disconnect")
         wait_for_text("Offline")
 
-    def check_controls(self, database):
+    def check_controls(self, database, observer):
+        def check_world_connection():
+            observer.heartbeat_if_due()
+            departed = [event for event in observer.poll() if event["type"] == "player_left"]
+            self.assertFalse(departed, "The phone disconnected while rotating or using the controls")
+
         def wait_for_keys(expected):
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
+                check_world_connection()
                 row = database.execute("SELECT x FROM players WHERE trainer_name = 'SMOKE'").fetchone()
                 if row == (expected,):
                     return
@@ -194,6 +210,8 @@ class AndroidSmoke(unittest.TestCase):
         finally:
             adb("shell", "settings", "put", "system", "user_rotation", "0")
             time.sleep(2)
+        check_screen("portrait")
+        hold_button("Right", 0x10)
 
     def test_import_cartridge_save_and_keep_backup(self):
         old_save = bytes(range(256)) * (SAVE_SIZE // 256)

@@ -39,6 +39,7 @@ constexpr size_t battleSize = 28;
 constexpr size_t lineLimit = 16384;
 constexpr size_t queueLimit = 64;
 constexpr unsigned ringCount = 16;
+constexpr unsigned receiveWindow = 2 * ringCount;
 constexpr unsigned connected = 1, waiting = 2, ready = 4, failed = 8, heartbeat = 16;
 
 template<class T> T read(const uint8_t *p) {
@@ -91,6 +92,7 @@ struct Bridge {
     int fd = -1;
     enum Phase { offline, connecting, hello, online } phase = offline;
     Clock::time_point deadline{}, retry{}, lastTraffic{}, lastMove{}, lastHeartbeat{};
+    Clock::time_point lastActiveCable{};
     std::string incoming, outgoing, self, session;
     Json identity, players = Json::object();
     Player previous{};
@@ -126,6 +128,7 @@ struct Bridge {
         if (fd != -1) ::close(fd);
         fd = -1;
         phase = offline;
+        lastActiveCable = {};
         retry = Clock::now() + 2s;
         message = status;
         if (abortLink && requested) linkFailed = true;
@@ -470,7 +473,12 @@ struct Bridge {
                     saving = game & 2;
                     send({{"type", "link_saving"}, {"sessionId", session}, {"saving", saving}});
                 }
-                while (txCursor < txWrite && txCursor - lastFrame < ringCount) {
+                // Every command we send can release a reply from the server.
+                // Leave room for replies already queued in the bridge and ROM
+                // when FireRed temporarily stops reading during a transition.
+                const auto pending = frames.size() + (rxWrite - rxRead);
+                while (txCursor < txWrite && txCursor - lastFrame < ringCount
+                    && pending + (txCursor - lastFrame) < receiveWindow) {
                     const auto *entry = p + 40 + (txCursor % ringCount) * 16;
                     std::array<uint16_t, 8> words{};
                     for (unsigned i = 0; i < words.size(); ++i) words[i] = read<uint16_t>(entry + 2 * i);
@@ -513,15 +521,21 @@ struct Bridge {
         if (!(game & 1)) linkFailed = false;
         Player local{};
         std::memcpy(local.data(), presence + 16, local.size());
-        auto now = Clock::now();
-        if (host.empty() || local[0] != 1 || !(local[7] & 1)) {
+        const auto now = Clock::now();
+        const bool active = local[0] == 1 && (local[7] & 1);
+        if (active && phase == online && (game & 1))
+            lastActiveCable = now;
+        // FireRed can clear the local overworld sprite before the next cable
+        // phase opens. Keep the socket and pairing through that short handoff.
+        const bool cableHandoff = phase == online && now - lastActiveCable < 2s;
+        if (host.empty() || (!active && !cableHandoff)) {
             if (fd != -1) close(host.empty() ? "Offline" : "Waiting for the overworld");
             else message = host.empty() ? "Offline" : "Waiting for the overworld";
         } else {
             if (phase == offline && now >= retry) open(local, now);
             pump(now);
             if (phase == online) {
-                if (local != previous && now - lastMove >= 40ms) {
+                if (active && local != previous && now - lastMove >= 40ms) {
                     Json move = position(local);
                     move["type"] = "move";
                     move["seq"] = ++moveSeq;

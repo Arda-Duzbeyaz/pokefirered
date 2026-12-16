@@ -38,7 +38,7 @@ diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
 index a7ac1bd..d5d953e 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
-@@ -3,19 +3,18 @@
+@@ -3,20 +3,19 @@
            package="com.android.libretrodroid">
    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
  
@@ -61,7 +61,9 @@ index a7ac1bd..d5d953e 100644
 +        android:theme="@style/FireRedTheme"
          android:launchMode="singleTask"
          android:exported="true"
-         android:configChanges="orientation|screenSize|keyboardHidden">
+-        android:configChanges="orientation|screenSize|keyboardHidden">
++        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden">
+       <intent-filter>
 diff --git a/libretrodroid/build.gradle b/libretrodroid/build.gradle
 index 9d7e715..ef4ba61 100644
 --- a/libretrodroid/build.gradle
@@ -250,3 +252,31 @@ index 3ff492a..a4609ae 100644
  #include "../environment.h"
  #include "../shadermanager.h"
  
+diff --git a/libretrodroid/src/main/java/com/swordfish/libretrodroid/session/LibretroDroidRenderer.kt b/libretrodroid/src/main/java/com/swordfish/libretrodroid/session/LibretroDroidRenderer.kt
+index 9db04ec..11bf9b0 100644
+--- a/libretrodroid/src/main/java/com/swordfish/libretrodroid/session/LibretroDroidRenderer.kt
++++ b/libretrodroid/src/main/java/com/swordfish/libretrodroid/session/LibretroDroidRenderer.kt
+@@ -134,7 +134,7 @@ internal class LibretroDroidRenderer(
+         renderer.stop(false)
+     }
+ 
+-    private fun requestFrame() {
++    fun requestFrame() {
+         if (!running || framePending) return
+         framePending = true
+         renderer.execute {
+diff --git a/libretrodroid/src/main/java/com/swordfish/libretrodroid/session/LibretroDroidSession.kt b/libretrodroid/src/main/java/com/swordfish/libretrodroid/session/LibretroDroidSession.kt
+index 10a9f2d..1a4e37c 100644
+--- a/libretrodroid/src/main/java/com/swordfish/libretrodroid/session/LibretroDroidSession.kt
++++ b/libretrodroid/src/main/java/com/swordfish/libretrodroid/session/LibretroDroidSession.kt
+@@ -131,6 +131,10 @@ object LibretroDroidSession {
+         send { activeRenderer?.resume() }
+     }
+ 
++    fun requestFrame() {
++        send { activeRenderer?.requestFrame() }
++    }
++
+     fun stop() {
+         send { activeRenderer?.pause() }
+     }

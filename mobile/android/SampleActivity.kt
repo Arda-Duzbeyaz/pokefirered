@@ -59,6 +59,7 @@ private const val GBA_CLOCK_FOOTER_SIZE = 16
 private const val SAVE_SECTOR_SIZE = 4096
 private const val SAVE_SECTORS_PER_SLOT = 14
 private const val SAVE_SECTOR_SIGNATURE = 0x08012025
+private const val NETPLAY_PAUSE_GRACE_MS = 1_500L
 
 class SampleActivity : AppCompatActivity() {
     private val session = LibretroDroidSession
@@ -73,6 +74,7 @@ class SampleActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private var game: File? = null
     private var autoSave: Job? = null
+    private var pendingNetworkPause: Job? = null
     private var swapping = false
     private var coreFailed = false
     private var exporting = false
@@ -152,6 +154,7 @@ class SampleActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        pendingNetworkPause?.cancel()
         updateFullscreen()
         if (game != null) session.start()
         autoSave = lifecycleScope.launch {
@@ -169,11 +172,16 @@ class SampleActivity : AppCompatActivity() {
         releaseInput()
         if (game != null && !swapping && !coreFailed) lifecycleScope.launch { persistSave() }
         if (game != null) session.stop()
-        suspendNetplay()
+        pendingNetworkPause?.cancel()
+        pendingNetworkPause = lifecycleScope.launch {
+            delay(NETPLAY_PAUSE_GRACE_MS)
+            suspendNetplay()
+        }
         super.onPause()
     }
 
     override fun onDestroy() {
+        pendingNetworkPause?.cancel()
         closeGame()
         disconnectNetplay()
         super.onDestroy()
@@ -196,6 +204,9 @@ class SampleActivity : AppCompatActivity() {
         }
         surface = SurfaceView(this).apply {
             keepScreenOn = true
+            // Keep the render buffer at an integer multiple of the GBA screen.
+            // Android scales it to the view, so rotating just changes layout.
+            holder.setFixedSize(720, 480)
             contentDescription = "Game screen"
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
@@ -278,6 +289,7 @@ class SampleActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         updateFullscreen()
         deck.requestLayout()
+        if (game != null) session.requestFrame()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -259,6 +259,73 @@ class MobileBridgeTests(unittest.TestCase):
         self.assertEqual(desktop.link_frames[0]["commands"][1][0], 0xCAFE)
         self.assertEqual(self.red.get(LINK + 296, "<H"), 0x2222)
 
+    def test_battle_handoff_keeps_world_during_temporary_inactive_sprite(self):
+        for core in (self.red, self.blue):
+            core.join(1, 0x2233)
+        self.until(lambda: all(core.get(LINK + 12) & 4 for core in (self.red, self.blue)))
+        self.red.leave()
+        self.red.put(PRESENCE + 16, "<B", 0)
+        self.until(lambda: not self.blue.get(LINK + 12) & 4)
+        self.assertEqual(self.red.status(), "Connected")
+        self.assertEqual(self.blue.bridge.firered_peer_count(), 1)
+        self.blue.leave()
+        self.blue.frame()
+
+        for core in (self.red, self.blue):
+            core.join(2, 0x2211)
+        self.until(lambda: all(core.get(LINK + 12) & 4 for core in (self.red, self.blue)))
+        self.red.put(PRESENCE + 16, "<B", 1)
+        for core, word in ((self.red, 0x123), (self.blue, 0x456)):
+            core.put(LINK + 40, "<H", word)
+            core.put(LINK + 20, "<I", 1)
+        self.until(lambda: all(core.get(LINK + 28) == 1 for core in (self.red, self.blue)))
+        self.assertEqual(self.red.get(LINK + 296 + 16 * self.blue.get(LINK + 18, "<B"), "<H"), 0x456)
+        self.assertEqual(self.blue.get(LINK + 296 + 16 * self.red.get(LINK + 18, "<B"), "<H"), 0x123)
+
+    def test_battle_backpressure_keeps_every_command_in_order(self):
+        for core in (self.red, self.blue):
+            core.join(1, 0x2211)
+        self.until(lambda: all(core.get(LINK + 12) & 4 for core in (self.red, self.blue)))
+        cores = (self.red, self.blue)
+        red_slot = self.red.get(LINK + 18, "<B")
+        received = ([], [])
+        rounds = 96
+
+        def advance(drain_red):
+            for slot, core in enumerate(cores):
+                tx, ack = core.get(LINK + 20), core.get(LINK + 24)
+                while tx < rounds and tx - ack < 16:
+                    core.put(LINK + 40 + (tx % 16) * 16, "<H", 1000 * (slot + 1) + tx)
+                    tx += 1
+                core.put(LINK + 20, "<I", tx)
+                core.frame()
+                self.assertEqual(core.status(), "Connected")
+                self.assertTrue(core.get(LINK + 12) & 4)
+                if slot == 0 and not drain_red:
+                    continue
+                rx, read = core.get(LINK + 28), core.get(LINK + 32)
+                for cursor in range(read, rx):
+                    offset = LINK + 296 + (cursor % 16) * 64
+                    received[slot].append((core.get(offset + 16 * red_slot, "<H"),
+                                           core.get(offset + 16 * (1 - red_slot), "<H")))
+                core.put(LINK + 32, "<I", rx)
+
+        # The core still generates packets, but temporarily stops reading them.
+        until = time.monotonic() + 0.8
+        while time.monotonic() < until:
+            advance(drain_red=False)
+            time.sleep(.003)
+        self.assertEqual(self.red.get(LINK + 28), 16)
+        self.assertLess(self.red.get(LINK + 24), rounds)
+
+        until = time.monotonic() + 4
+        while len(received[0]) < rounds or len(received[1]) < rounds:
+            self.assertLess(time.monotonic(), until, "Cable failed to resume")
+            advance(drain_red=True)
+            time.sleep(.003)
+        expected = [(1000 + i, 2000 + i) for i in range(rounds)]
+        self.assertEqual(received, (expected, expected))
+
     def test_stock_rom_memory_is_untouched(self):
         self.blue.put(PRESENCE, "<I", 0)
         before = bytes(self.blue.ram)
